@@ -174,12 +174,13 @@ deploy-local: ## Sign, verify unattended Keychain access, then restart Plug's Sl
 		echo "plug not in PATH: restart Plug manually"; \
 		exit 0; \
 	fi; \
-	OLD_PID=$$(pgrep -f 'bin/slack-mcp-server --transport' | head -1); \
+	slack_pid() { ps -axww -o pid=,command= | awk -v cmd="$$PWD/bin/slack-mcp-server --transport stdio" '{ pid=$$1; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, ""); if ($$0 == cmd) { print pid; exit } }'; }; \
+	OLD_PID=$$(slack_pid); \
 	[ -z "$$OLD_PID" ] || kill "$$OLD_PID"; \
 	NEW_PID=""; \
 	for attempt in $$(seq 1 120); do \
 		sleep 1; \
-		NEW_PID=$$(pgrep -f 'bin/slack-mcp-server --transport' | head -1); \
+		NEW_PID=$$(slack_pid); \
 		if [ -n "$$NEW_PID" ] && [ "$$NEW_PID" != "$$OLD_PID" ]; then break; fi; \
 		NEW_PID=""; \
 	done; \
