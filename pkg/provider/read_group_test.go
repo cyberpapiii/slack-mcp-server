@@ -181,3 +181,24 @@ func TestSemanticRetryTelemetry(t *testing.T) {
 	require.EqualValues(t, 2, stats.Attempts.Load())
 	require.EqualValues(t, 1, stats.Retries.Load())
 }
+
+func TestQueuedReadRejoinsAfterRotation(t *testing.T) {
+	first, next := slack.New("first"), slack.New("second")
+	client := &MCPSlackClient{slackClient: first, pacing: limiter.Pacing{"search.messages": limiter.NewLane(nil)}}
+	c := &WebClient{client: client}
+	var seen []*slack.Client
+	_, err := client.keyword.do(t.Context(), c, "search.messages", keywordQuery{}, func(_ context.Context, current *slack.Client) (*slack.SearchMessages, error) {
+		seen = append(seen, current)
+		if len(seen) == 1 {
+			client.oauthClientMu.Lock()
+			client.slackClient = next
+			client.oauthClientMu.Unlock()
+			return nil, &slack.RateLimitedError{RetryAfter: time.Millisecond}
+		}
+		return &slack.SearchMessages{}, nil
+	})
+	require.NoError(t, err)
+	require.Len(t, seen, 2)
+	require.Same(t, first, seen[0])
+	require.Same(t, next, seen[1])
+}

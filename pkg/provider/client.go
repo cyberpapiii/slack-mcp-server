@@ -61,7 +61,7 @@ type MCPSlackClient struct {
 	history  readGroup[slack.GetConversationHistoryParameters, *slack.GetConversationHistoryResponse]
 	replies  readGroup[slack.GetConversationRepliesParameters, repliesPage]
 	keyword  readGroup[keywordQuery, *slack.SearchMessages]
-	semantic readGroup[semanticQuery, SemanticSearchPage]
+	semantic readGroup[string, SemanticSearchPage]
 
 	browserState    atomic.Int32
 	browserReason   atomic.Value

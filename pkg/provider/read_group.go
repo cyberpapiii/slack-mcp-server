@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	clone "github.com/huandu/go-clone/generic"
@@ -33,9 +34,21 @@ type flight[T any] struct {
 	panicValue any
 }
 
+var errReadRotated = errors.New("read client replaced before dispatch")
+
+func (g *readGroup[K, T]) do(ctx context.Context, c *WebClient, method string, params K, call func(context.Context, *slack.Client) (T, error)) (T, error) {
+	for {
+		result, err := g.join(ctx, c, method, params, call)
+		if err != errReadRotated {
+			return result, err
+		}
+		// Rejoin outside the lane, where a newer caller may already be waiting.
+	}
+}
+
 // A caller owns only its wait. Dropping the final waiter cancels the
 // underlying request and removes it before another caller can join it.
-func (g *readGroup[K, T]) do(ctx context.Context, c *WebClient, method string, params K, call func(context.Context, *slack.Client) (T, error)) (T, error) {
+func (g *readGroup[K, T]) join(ctx context.Context, c *WebClient, method string, params K, call func(context.Context, *slack.Client) (T, error)) (T, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
 		return zero, err
@@ -61,7 +74,12 @@ func (g *readGroup[K, T]) do(ctx context.Context, c *WebClient, method string, p
 				close(f.done)
 				g.mu.Unlock()
 			}()
-			f.value, f.err = limiter.Paced(work, c.client.pacing, method, nil, func() (T, error) { return call(work, key.client) })
+			f.value, f.err = limiter.Paced(work, c.client.pacing, method, nil, func() (T, error) {
+				if c.resolve() != key.client {
+					return zero, errReadRotated
+				}
+				return call(work, key.client)
+			})
 		}()
 	} else {
 		telemetry.Coalesced(ctx)

@@ -138,9 +138,9 @@ func (c *MCPSlackClient) refreshManagedOAuthOnce(ctx context.Context) error {
 	}
 	c.oauthClientMu.Lock()
 	c.slackClient = replacement
-	c.oauthClientMu.Unlock()
-	c.oauthGeneration.Store(record.Generation)
 	c.token.Store(record.AccessToken)
+	c.oauthGeneration.Store(record.Generation)
+	c.oauthClientMu.Unlock()
 	c.oauthRuntimeState.Store(OAuthStateLive)
 	return nil
 }
