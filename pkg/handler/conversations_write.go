@@ -13,8 +13,28 @@ import (
 	"go.uber.org/zap"
 )
 
-func (ch *ConversationsHandler) ConversationsAddMessageHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+type addMessageParams struct {
+	channel     string
+	threadTs    string
+	text        string
+	contentType string
+	blocks      []slack.Block
+}
 
+type reactionRow struct {
+	Emoji string `csv:"Emoji"`
+	Count int    `csv:"Count"`
+	Users string `csv:"Users"`
+}
+
+func formatThreadTs(threadTs string) string {
+	if threadTs == "" {
+		return "(top-level message)"
+	}
+	return threadTs
+}
+
+func (ch *ConversationsHandler) ConversationsAddMessageHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	params, err := ch.parseParamsToolAddMessage(ctx, request)
 	if err != nil {
 		ch.logger.Debug("Failed to parse add-message params", zap.Error(err))
@@ -65,9 +85,7 @@ func (ch *ConversationsHandler) ConversationsAddMessageHandler(ctx context.Conte
 }
 
 // ConversationsDraftMessageHandler validates and formats a message without sending.
-// Preview for review before conversations_add_message.
 func (ch *ConversationsHandler) ConversationsDraftMessageHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
 	if request.GetString("text", "") == "" {
 		return nil, invalidArguments("text is required and must not be empty")
 	}
@@ -102,66 +120,29 @@ func (ch *ConversationsHandler) ConversationsDraftMessageHandler(ctx context.Con
 }
 
 func (ch *ConversationsHandler) ReactionsAddHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
-	params, err := ch.parseParamsToolReaction(ctx, capability.ReactionsAdd, request)
+	item, emoji, err := ch.reactionTarget(ctx, capability.ReactionsAdd, request)
 	if err != nil {
-		ch.logger.Debug("Failed to parse add-reaction params", zap.Error(err))
 		return nil, err
 	}
-
-	itemRef := slack.ItemRef{
-		Channel:   params.channel,
-		Timestamp: params.timestamp,
-	}
-
-	ch.logger.Debug("Adding reaction to Slack message",
-		zap.String("channel", params.channel),
-		zap.String("timestamp", params.timestamp),
-		zap.String("emoji", params.emoji),
-	)
-
-	err = ch.api.AddReactionContext(ctx, params.emoji, itemRef)
-	if err != nil {
-		ch.logger.Debug("Slack AddReactionContext failed", zap.Error(err))
+	if err := ch.api.AddReactionContext(ctx, emoji, item); err != nil {
 		return nil, err
 	}
-
-	fallback := fmt.Sprintf("Successfully added :%s: reaction to message %s in channel %s", params.emoji, params.timestamp, params.channel)
-	return NewStructuredResult(ActionData{Action: "add_reaction", Status: "added", ChannelID: params.channel, MessageID: params.timestamp}, slackMeta(), fallback), nil
+	fallback := fmt.Sprintf("Successfully added :%s: reaction to message %s in channel %s", emoji, item.Timestamp, item.Channel)
+	return NewStructuredResult(ActionData{Action: "add_reaction", Status: "added", ChannelID: item.Channel, MessageID: item.Timestamp}, slackMeta(), fallback), nil
 }
 
 func (ch *ConversationsHandler) ReactionsRemoveHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
-	params, err := ch.parseParamsToolReaction(ctx, capability.ReactionsRemove, request)
+	item, emoji, err := ch.reactionTarget(ctx, capability.ReactionsRemove, request)
 	if err != nil {
-		ch.logger.Debug("Failed to parse remove-reaction params", zap.Error(err))
 		return nil, err
 	}
-
-	itemRef := slack.ItemRef{
-		Channel:   params.channel,
-		Timestamp: params.timestamp,
-	}
-
-	ch.logger.Debug("Removing reaction from Slack message",
-		zap.String("channel", params.channel),
-		zap.String("timestamp", params.timestamp),
-		zap.String("emoji", params.emoji),
-	)
-
-	err = ch.api.RemoveReactionContext(ctx, params.emoji, itemRef)
-	if err != nil {
-		ch.logger.Debug("Slack RemoveReactionContext failed", zap.Error(err))
+	if err := ch.api.RemoveReactionContext(ctx, emoji, item); err != nil {
 		return nil, err
 	}
-
-	fallback := fmt.Sprintf("Successfully removed :%s: reaction from message %s in channel %s", params.emoji, params.timestamp, params.channel)
-	return NewStructuredResult(ActionData{Action: "remove_reaction", Status: "removed", ChannelID: params.channel, MessageID: params.timestamp}, slackMeta(), fallback), nil
+	fallback := fmt.Sprintf("Successfully removed :%s: reaction from message %s in channel %s", emoji, item.Timestamp, item.Channel)
+	return NewStructuredResult(ActionData{Action: "remove_reaction", Status: "removed", ChannelID: item.Channel, MessageID: item.Timestamp}, slackMeta(), fallback), nil
 }
 
-// ReactionsGetHandler returns detailed reaction data (including user IDs) for a specific message.
-// Uses conversations.replies which works for top-level messages, thread parents, and thread replies
-// alike. Requires only channels:history scope, no additional reactions:read permission needed.
 // pins.add and pins.remove take the channel as their own argument and read
 // only the timestamp from the item.
 func (ch *ConversationsHandler) PinsAddHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -188,8 +169,8 @@ func (ch *ConversationsHandler) PinsRemoveHandler(ctx context.Context, request m
 	return NewStructuredResult(ActionData{Action: "unpin", Status: "unpinned", ChannelID: channel, MessageID: timestamp}, slackMeta(), fallback), nil
 }
 
+// Reading the message includes reactions without requiring reactions:read.
 func (ch *ConversationsHandler) ReactionsGetHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
 	rawChannel := request.GetString("channel_id", "")
 	if rawChannel == "" {
 		return nil, invalidArguments("channel_id is required")
@@ -326,16 +307,16 @@ func invalidBlocks(err error) error {
 	return &ToolError{Code: codeInvalidArguments, Message: "blocks must be valid Slack Block Kit JSON: " + err.Error(), Cause: err}
 }
 
-func (ch *ConversationsHandler) parseParamsToolReaction(ctx context.Context, tool string, request mcp.CallToolRequest) (*addReactionParams, error) {
+func (ch *ConversationsHandler) reactionTarget(ctx context.Context, tool string, request mcp.CallToolRequest) (slack.ItemRef, string, error) {
 	channel, timestamp, err := ch.messageTarget(ctx, tool, request)
 	if err != nil {
-		return nil, err
+		return slack.ItemRef{}, "", err
 	}
 	emoji := strings.Trim(request.GetString("emoji", ""), ":")
 	if emoji == "" {
-		return nil, invalidArguments("emoji is required")
+		return slack.ItemRef{}, "", invalidArguments("emoji is required")
 	}
-	return &addReactionParams{channel: channel, timestamp: timestamp, emoji: emoji}, nil
+	return slack.ItemRef{Channel: channel, Timestamp: timestamp}, emoji, nil
 }
 
 // messageTarget reads the channel_id and timestamp of the message a write

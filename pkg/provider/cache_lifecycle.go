@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -20,20 +21,33 @@ const (
 	cacheRevalidateEvery = time.Hour
 )
 
-// warmupNextDelay is the wait before attempt nextAttempt (1-based).
-func warmupNextDelay(nextAttempt int) time.Duration {
-	if nextAttempt <= warmupFastAttempts {
-		return warmupRetryDelay
-	}
-	return warmupSlowRetryDelay
-}
-
 type cacheSpec struct {
 	what   string
 	path   string
 	flight *refreshFlight
-	load   func(context.Context) error // the cache file if usable, else a fetch
+	load   func(context.Context) error
 	fetch  func(context.Context) error
+}
+
+// A usable file is served immediately, even when stale. Disk reads and
+// publication are serialized, but the network fetch must run outside the lock.
+func cacheFor[T any](ap *ApiProvider, what, path string, mu *sync.Mutex, flight *refreshFlight, publish func([]T), fetch func(context.Context) error) cacheSpec {
+	load := func(ctx context.Context) error {
+		mu.Lock()
+		items, expired, ok := loadCacheFile[T](path, ap.cacheTTL, ap.logger)
+		if ok {
+			publish(items)
+		}
+		mu.Unlock()
+		if !ok {
+			return flight.do(ctx, fetch)
+		}
+		if expired {
+			ap.spawnBackgroundRefresh(flight, what, fetch)
+		}
+		return nil
+	}
+	return cacheSpec{what: what, path: path, flight: flight, load: load, fetch: fetch}
 }
 
 // caches lists the users cache before the channels cache. DM channel names
@@ -41,8 +55,8 @@ type cacheSpec struct {
 // users are in.
 func (ap *ApiProvider) caches() []cacheSpec {
 	return []cacheSpec{
-		{"users", ap.usersCachePath, &ap.usersFlight, ap.RefreshUsers, ap.fetchAndStoreUsers},
-		{"channels", ap.channelsCachePath, &ap.channelsFlight, ap.RefreshChannels, ap.fetchAndStoreChannels},
+		ap.usersCacheSpec(),
+		ap.channelsCacheSpec(),
 	}
 }
 
@@ -52,18 +66,17 @@ func (ap *ApiProvider) caches() []cacheSpec {
 // it marks the caches ready and calls onReady before returning, so name
 // lookups need IDs. Call it once whatever onReady registers exists.
 func (ap *ApiProvider) StartCaches(skip bool, onReady func()) {
-	switch {
-	case skip:
-		ap.SkipCache()
-		onReady()
-		ap.logger.Info("Cache loading disabled via --no-cache flag", zap.String("context", "console"))
-	case ap.Mode() == ModeDemo:
-		ap.SkipCache()
-		onReady()
-		ap.logger.Info("Demo credentials are set, skip cache warm-up", zap.String("context", "console"))
-	default:
+	if !skip && ap.Mode() != ModeDemo {
 		go ap.runCacheLifecycle(ap.ctx, onReady)
+		return
 	}
+	ap.SkipCache()
+	onReady()
+	message := "Demo credentials are set, skip cache warm-up"
+	if skip {
+		message = "Cache loading disabled via --no-cache flag"
+	}
+	ap.logger.Info(message, zap.String("context", "console"))
 }
 
 func (ap *ApiProvider) runCacheLifecycle(ctx context.Context, onReady func()) {
@@ -81,19 +94,21 @@ func (ap *ApiProvider) runCacheLifecycle(ctx context.Context, onReady func()) {
 			return
 		}
 
+		delay := warmupSlowRetryDelay
 		switch {
 		case attempt < warmupFastAttempts:
+			delay = warmupRetryDelay
 			ap.logger.Warn("Cache warm-up incomplete, retrying",
 				zap.String("context", "console"),
 				zap.Int("attempt", attempt),
 				zap.Error(err),
-				zap.Duration("next_retry_in", warmupRetryDelay),
+				zap.Duration("next_retry_in", delay),
 			)
 		case attempt == warmupFastAttempts:
 			ap.logger.Error("Cache warm-up failed after retries; cache-dependent tools will not be available until a background retry succeeds",
 				zap.String("context", "console"),
 				zap.Int("attempts", warmupFastAttempts),
-				zap.Duration("slow_retry_every", warmupSlowRetryDelay),
+				zap.Duration("slow_retry_every", delay),
 				zap.Error(err),
 			)
 		default:
@@ -104,7 +119,7 @@ func (ap *ApiProvider) runCacheLifecycle(ctx context.Context, onReady func()) {
 			)
 		}
 
-		timer := time.NewTimer(warmupNextDelay(attempt + 1))
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -139,12 +154,12 @@ func (ap *ApiProvider) startCacheRevalidation(ctx context.Context) {
 		return
 	}
 	ap.revalidateOnce.Do(func() {
-		go ap.runCacheRevalidation(ctx, cacheRevalidateEvery)
+		go ap.runCacheRevalidation(ctx)
 	})
 }
 
-func (ap *ApiProvider) runCacheRevalidation(ctx context.Context, every time.Duration) {
-	ticker := time.NewTicker(every)
+func (ap *ApiProvider) runCacheRevalidation(ctx context.Context) {
+	ticker := time.NewTicker(cacheRevalidateEvery)
 	defer ticker.Stop()
 	for {
 		select {

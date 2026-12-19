@@ -10,32 +10,24 @@ import (
 	"go.uber.org/zap"
 )
 
-// RefreshChannels loads the channels cache file, or fetches the channels when
-// the file is missing or unreadable. An expired file is served while a
-// background fetch replaces it.
-func (ap *ApiProvider) RefreshChannels(ctx context.Context) error {
-	ap.channelsMu.Lock()
-	if cached, expired, ok := loadCacheFile[Channel](ap.channelsCachePath, ap.cacheTTL, ap.logger); ok {
-		// Re-map IMs against current users so @names stay fresh after user cache updates.
-		usersMap := ap.currentUsers().Users
-		newSnapshot := newChannelsCache(len(cached))
-		for _, c := range cached {
-			if c.IsIM {
-				c = withIMPeer(c, usersMap)
+func (ap *ApiProvider) channelsCacheSpec() cacheSpec {
+	return cacheFor(ap, "channels", ap.channelsCachePath, &ap.channelsMu, &ap.channelsFlight, func(cached []Channel) {
+		// Resolve cached DMs against the latest users, even after a rename.
+		users := ap.currentUsers().Users
+		snapshot := newChannelsCache(len(cached))
+		for _, ch := range cached {
+			if ch.IsIM {
+				ch = withIMPeer(ch, users)
 			}
-			newSnapshot.add(c)
+			snapshot.add(ch)
 		}
-		ap.channelsSnapshot.Store(newSnapshot)
+		ap.channelsSnapshot.Store(snapshot)
 		ap.channelsReady.Store(true)
-		ap.channelsMu.Unlock()
+	}, ap.fetchAndStoreChannels)
+}
 
-		if expired {
-			ap.spawnBackgroundRefresh(&ap.channelsFlight, "channels", ap.fetchAndStoreChannels)
-		}
-		return nil
-	}
-	ap.channelsMu.Unlock()
-	return ap.channelsFlight.do(ctx, ap.fetchAndStoreChannels)
+func (ap *ApiProvider) RefreshChannels(ctx context.Context) error {
+	return ap.channelsCacheSpec().load(ctx)
 }
 
 // ForceRefreshChannels bypasses cache; rate-limited by minRefreshInterval (ErrRefreshRateLimited).
@@ -59,7 +51,7 @@ func (ap *ApiProvider) ForceRefreshChannels(ctx context.Context) error {
 }
 
 func (ap *ApiProvider) fetchAndStoreChannels(ctx context.Context) error {
-	channels, err := ap.fetchChannels(ctx)
+	channels, err := ap.getChannelsMultiType(ctx, AllChanTypes)
 
 	// Prefer the real fetch error over a misleading "zero channels" when page 1
 	// fails. The existing snapshot stays in service either way; the error still
@@ -80,6 +72,11 @@ func (ap *ApiProvider) fetchAndStoreChannels(ctx context.Context) error {
 		return errors.New("API returned zero channels and no existing cache is available")
 	}
 
+	snapshot := newChannelsCache(len(channels))
+	for _, ch := range channels {
+		snapshot.add(ch)
+	}
+	ap.channelsSnapshot.Store(snapshot)
 	writeCacheFile(ap.channelsCachePath, channels, ap.logger)
 	ap.channelsReady.Store(true)
 
@@ -123,22 +120,6 @@ func (ap *ApiProvider) getChannelsMultiType(ctx context.Context, channelTypes []
 
 		params.Cursor = cursor
 	}
-	return chans, nil
-}
-
-func (ap *ApiProvider) fetchChannels(ctx context.Context) ([]Channel, error) {
-	chans, err := ap.getChannelsMultiType(ctx, AllChanTypes)
-	if err != nil {
-		// Incomplete page must not replace a good snapshot.
-		return chans, err
-	}
-
-	newSnapshot := newChannelsCache(len(chans))
-	for _, ch := range chans {
-		newSnapshot.add(ch)
-	}
-	ap.channelsSnapshot.Store(newSnapshot)
-
 	return chans, nil
 }
 

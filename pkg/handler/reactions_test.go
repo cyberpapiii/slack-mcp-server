@@ -37,7 +37,6 @@ func (r *reactionsAPI) RemoveReactionContext(_ context.Context, name string, ite
 	return nil
 }
 
-// Adding and removing a reaction answer the same shape.
 func TestReactionsAddAndRemoveAnswerAlike(t *testing.T) {
 	api := &reactionsAPI{}
 	handler := NewConversationsHandler(api, (&fakeSlack{}).pipeline(), zap.NewNop(), envSettings(), servedTools())
@@ -54,7 +53,8 @@ func TestReactionsAddAndRemoveAnswerAlike(t *testing.T) {
 	addData := added.StructuredContent.(ToolResult[ActionData]).Data
 	removeData := removed.StructuredContent.(ToolResult[ActionData]).Data
 	assert.Equal(t, &ActionData{Action: "add_reaction", Status: "added", ChannelID: "C1", MessageID: "1.000001"}, addData)
-	assert.Equal(t, "remove_reaction", removeData.Action)
+	assert.Equal(t, &ActionData{Action: "remove_reaction", Status: "removed", ChannelID: "C1", MessageID: "1.000001"}, removeData)
+	assert.Equal(t, "Successfully removed :wave: reaction from message 1.000001 in channel C1", ResultText(removed))
 }
 
 // Pinning is idempotent both ways: Slack's already_pinned and no_pin mean the

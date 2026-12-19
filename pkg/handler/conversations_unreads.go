@@ -11,9 +11,38 @@ import (
 	"github.com/korotovsky/slack-mcp-server/pkg/provider"
 	"github.com/korotovsky/slack-mcp-server/pkg/text"
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
 	"github.com/slack-go/slack"
 	"go.uber.org/zap"
 )
+
+type unreadsParams struct {
+	includeMessages       bool
+	channelTypes          string
+	maxChannels           int
+	maxMessagesPerChannel int
+	mentionsOnly          bool
+	includeMuted          bool
+	mutedChannels         map[string]bool // populated at runtime from Slack prefs
+	mutedUnavailable      bool            // true when browser-session preferences could not be fetched
+}
+
+func sendProgress(ctx context.Context, request mcp.CallToolRequest, current, total int, message string) {
+	if request.Params.Meta == nil || request.Params.Meta.ProgressToken == nil {
+		return
+	}
+	srv := server.ServerFromContext(ctx)
+	if srv == nil {
+		return
+	}
+
+	srv.SendNotificationToClient(ctx, "notifications/progress", map[string]any{
+		"progressToken": request.Params.Meta.ProgressToken,
+		"progress":      float64(current),
+		"total":         float64(total),
+		"message":       message,
+	})
+}
 
 // UnreadChannel is one summary row of conversations_unreads. LastRead is the
 // oldest bound for a conversations_history follow-up; conversations_mark
@@ -27,7 +56,6 @@ type UnreadChannel struct {
 }
 
 func (ch *ConversationsHandler) ConversationsUnreadsHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
 	params, err := ch.parseParamsToolUnreads(request)
 	if err != nil {
 		ch.logger.Debug("Failed to parse unreads params", zap.Error(err))
@@ -299,7 +327,6 @@ const (
 	defaultUnreadsMessagesPerChannel = 10
 )
 
-// sortChannelsByPriority: type rank, then UnreadCount desc, ChannelID asc.
 func (ch *ConversationsHandler) sortChannelsByPriority(channels []UnreadChannel) {
 	rank := func(channelType string) int {
 		if p := slices.Index(provider.Categories, channelType); p >= 0 {

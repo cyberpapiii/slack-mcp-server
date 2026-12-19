@@ -4,10 +4,8 @@
 package capability
 
 import (
-	"errors"
-	"fmt"
-	"sort"
-	"strings"
+	"maps"
+	"slices"
 )
 
 const (
@@ -153,7 +151,7 @@ func (r Requirement) Degrades() bool { return requirements[r].degrades }
 type Tool struct {
 	Name       string
 	Title      string // MCP title annotation
-	DailyPower bool   // in the default "daily-power" preset
+	DailyPower bool   // in the "daily-power" preset
 	Requires   Requirement
 	// ChannelAllowlist names the environment variable holding the channel
 	// allow/block list this write tool honors; empty for tools without one.
@@ -165,7 +163,7 @@ type Tool struct {
 	Scopes           []string // OAuth scopes slack-mcp-auth requests for this tool
 }
 
-var Tools = []Tool{
+var catalog = []Tool{
 	{Name: ConversationsHistory, Title: "Get Conversation History", ReadOnly: true, Scopes: []string{"channels:history", "groups:history", "im:history", "mpim:history"}},
 	{Name: ConversationsReplies, Title: "Get Thread Replies", ReadOnly: true, Scopes: []string{"channels:history", "groups:history", "im:history", "mpim:history"}},
 	{Name: ConversationsGetMessage, Title: "Get Single Message", DailyPower: true, ReadOnly: true, Scopes: []string{"channels:history", "groups:history", "im:history", "mpim:history"}},
@@ -258,10 +256,19 @@ var Tools = []Tool{
 	{Name: DNDEndSnooze, Requires: UserOAuth, Title: "End Do Not Disturb", Scopes: []string{"dnd:write"}},
 }
 
+// Tools returns independent copies so callers cannot change registration or login scopes.
+func Tools() []Tool {
+	rows := slices.Clone(catalog)
+	for i := range rows {
+		rows[i].Scopes = slices.Clone(rows[i].Scopes)
+	}
+	return rows
+}
+
 func Lookup(name string) (Tool, bool) {
-	for _, tool := range Tools {
+	for _, tool := range catalog {
 		if tool.Name == name {
-			tool.Scopes = append([]string(nil), tool.Scopes...)
+			tool.Scopes = slices.Clone(tool.Scopes)
 			return tool, true
 		}
 	}
@@ -273,7 +280,7 @@ func Names() []string {
 	return names(func(Tool) bool { return true })
 }
 
-// DailyPowerNames lists the default preset, sorted.
+// DailyPowerNames lists the daily-power preset, sorted.
 func DailyPowerNames() []string {
 	return names(func(t Tool) bool { return t.DailyPower })
 }
@@ -291,12 +298,12 @@ func CacheReadyNames() []string {
 
 func names(include func(Tool) bool) []string {
 	var result []string
-	for _, tool := range Tools {
+	for _, tool := range catalog {
 		if include(tool) {
 			result = append(result, tool.Name)
 		}
 	}
-	sort.Strings(result)
+	slices.Sort(result)
 	return result
 }
 
@@ -311,108 +318,16 @@ func OAuthScopesForTools(tools []string) []string {
 	for _, tool := range tools {
 		wanted[tool] = true
 	}
-	seen := map[string]bool{}
-	var scopes []string
-	add := func(scope string) {
-		if !seen[scope] {
-			seen[scope] = true
-			scopes = append(scopes, scope)
-		}
-	}
+	seen := make(map[string]bool)
 	for _, scope := range cacheScopes {
-		add(scope)
+		seen[scope] = true
 	}
-	for _, tool := range Tools {
+	for _, tool := range catalog {
 		if wanted[tool.Name] {
 			for _, scope := range tool.Scopes {
-				add(scope)
+				seen[scope] = true
 			}
 		}
 	}
-	sort.Strings(scopes)
-	return scopes
-}
-
-// The tool presets. DefaultPreset applies when neither an enabled-tools list
-// nor a preset is configured.
-const (
-	PresetDailyPower = "daily-power"
-	PresetLegacyFull = "legacy-full"
-	DefaultPreset    = PresetLegacyFull
-)
-
-func Preset(name string) ([]string, error) {
-	switch name {
-	case PresetDailyPower:
-		return DailyPowerNames(), nil
-	case PresetLegacyFull:
-		return Names(), nil
-	default:
-		return nil, fmt.Errorf("unknown tool preset %q (valid: %s)", name, strings.Join(PresetNames(), ", "))
-	}
-}
-
-// PresetNames lists the presets, the default first.
-func PresetNames() []string {
-	return []string{DefaultPreset, PresetDailyPower}
-}
-
-// The environment variables that select the served tools.
-const (
-	EnvEnabledTools = "SLACK_MCP_ENABLED_TOOLS"
-	EnvToolPreset   = "SLACK_MCP_TOOL_PRESET"
-)
-
-// Select resolves the tools from command-line values over the environment: a
-// flag beats its variable, and a preset given as a flag beats an enabled-tools
-// list inherited from the environment.
-func Select(flagTools, flagPreset string, getenv func(string) string) ([]string, error) {
-	tools, preset := flagTools, flagPreset
-	if tools == "" && preset == "" {
-		tools = getenv(EnvEnabledTools)
-	}
-	if preset == "" {
-		preset = getenv(EnvToolPreset)
-	}
-	return resolve(tools, preset)
-}
-
-// resolve is the enabled-tools list: explicit, a comma-separated list of tool
-// names, when it names any, else preset, else DefaultPreset. Every name must
-// be a tool.
-func resolve(explicit, preset string) ([]string, error) {
-	if strings.TrimSpace(explicit) == "" {
-		if preset == "" {
-			preset = DefaultPreset
-		}
-		return Preset(preset)
-	}
-	var tools []string
-	for _, tool := range strings.Split(explicit, ",") {
-		if tool = strings.TrimSpace(tool); tool != "" {
-			tools = append(tools, tool)
-		}
-	}
-	if len(tools) == 0 {
-		return nil, errors.New("the enabled-tools list is set but contains no tool names")
-	}
-	if err := Validate(tools); err != nil {
-		return nil, err
-	}
-	return tools, nil
-}
-
-// Validate reports every name that is not a tool in the table.
-func Validate(names []string) error {
-	var invalid []string
-	for _, name := range names {
-		if _, ok := Lookup(name); !ok {
-			invalid = append(invalid, name)
-		}
-	}
-	if len(invalid) > 0 {
-		return fmt.Errorf("invalid tool name(s): %s. Valid tools are: %s",
-			strings.Join(invalid, ", "), strings.Join(Names(), ", "))
-	}
-	return nil
+	return slices.Sorted(maps.Keys(seen))
 }

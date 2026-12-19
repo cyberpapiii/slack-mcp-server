@@ -73,7 +73,10 @@ func constantTimeEqualAPIKey(configured, provided string) bool {
 	return subtle.ConstantTimeCompare(sumA[:], sumB[:]) == 1
 }
 
-func (a access) validateToken(ctx context.Context, logger *zap.Logger) (bool, error) {
+func (a access) authenticate(ctx context.Context, transport string, logger *zap.Logger) error {
+	if transport == TransportStdio {
+		return nil
+	}
 	if a.apiKey == "" {
 		if a.allowUnauthenticated {
 			alreadyWarned := true
@@ -88,12 +91,12 @@ func (a access) validateToken(ctx context.Context, logger *zap.Logger) (bool, er
 					zap.String("context", "http"),
 				)
 			}
-			return true, nil
+			return nil
 		}
 		logger.Warn("No API key configured and unauthenticated access not opted in",
 			zap.String("context", "http"),
 		)
-		return false, fmt.Errorf("unauthorized")
+		return fmt.Errorf("unauthorized")
 	}
 
 	provided, ok := ctx.Value(authKey{}).(string)
@@ -101,7 +104,7 @@ func (a access) validateToken(ctx context.Context, logger *zap.Logger) (bool, er
 		logger.Warn("Missing auth token in context",
 			zap.String("context", "http"),
 		)
-		return false, fmt.Errorf("unauthorized")
+		return fmt.Errorf("unauthorized")
 	}
 
 	logger.Debug("Validating auth token",
@@ -114,13 +117,13 @@ func (a access) validateToken(ctx context.Context, logger *zap.Logger) (bool, er
 		logger.Warn("Invalid auth token provided",
 			zap.String("context", "http"),
 		)
-		return false, fmt.Errorf("unauthorized")
+		return fmt.Errorf("unauthorized")
 	}
 
 	logger.Debug("Auth token validated successfully",
 		zap.String("context", "http"),
 	)
-	return true, nil
+	return nil
 }
 
 // AuthFromRequest carries the request's Authorization header in ctx for the
@@ -139,7 +142,7 @@ func BuildMiddleware(transport string, logger *zap.Logger) server.ToolHandlerMid
 				zap.String("tool", req.Params.Name),
 			)
 
-			if authenticated, err := a.authenticate(ctx, transport, logger); !authenticated {
+			if err := a.authenticate(ctx, transport, logger); err != nil {
 				return nil, err
 			}
 
@@ -154,27 +157,14 @@ func BuildMiddleware(transport string, logger *zap.Logger) server.ToolHandlerMid
 	}
 }
 
-// BuildResourceMiddleware applies the tool calls' authentication to resource
-// reads.
 func BuildResourceMiddleware(transport string, logger *zap.Logger) server.ResourceHandlerMiddleware {
 	a := accessFromEnv()
 	return func(next server.ResourceHandlerFunc) server.ResourceHandlerFunc {
 		return func(ctx context.Context, req mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
-			if authenticated, err := a.authenticate(ctx, transport, logger); !authenticated {
+			if err := a.authenticate(ctx, transport, logger); err != nil {
 				return nil, err
 			}
 			return next(ctx, req)
 		}
 	}
-}
-
-func (a access) authenticate(ctx context.Context, transport string, logger *zap.Logger) (bool, error) {
-	if transport == TransportStdio {
-		return true, nil
-	}
-	// validateToken logs the specific reason once; callers add nothing.
-	if authenticated, err := a.validateToken(ctx, logger); !authenticated || err != nil {
-		return false, fmt.Errorf("unauthorized")
-	}
-	return true, nil
 }

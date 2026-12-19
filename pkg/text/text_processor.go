@@ -25,6 +25,19 @@ func attachmentToText(att slack.Attachment, mode OutputMode) string {
 	return attachmentToCompactText(att)
 }
 
+func appendAttachmentFields(parts []string, fields []slack.AttachmentField) []string {
+	for _, f := range fields {
+		if f.Title != "" && f.Value != "" {
+			parts = append(parts, fmt.Sprintf("%s: %s", f.Title, f.Value))
+		} else if f.Title != "" {
+			parts = append(parts, f.Title)
+		} else if f.Value != "" {
+			parts = append(parts, f.Value)
+		}
+	}
+	return parts
+}
+
 // attachmentCompactBudget caps per-attachment rendered length in standard mode.
 // Fields render before body text because bot attachments (alerts, CI, Jira)
 // carry their densest signal in fields. When content is cut, an explicit
@@ -47,15 +60,7 @@ func attachmentToCompactText(att slack.Attachment) string {
 		parts = append(parts, att.TitleLink)
 	}
 
-	for _, f := range att.Fields {
-		if f.Title != "" && f.Value != "" {
-			parts = append(parts, fmt.Sprintf("%s: %s", f.Title, f.Value))
-		} else if f.Title != "" {
-			parts = append(parts, f.Title)
-		} else if f.Value != "" {
-			parts = append(parts, f.Value)
-		}
-	}
+	parts = appendAttachmentFields(parts, att.Fields)
 
 	if att.Text != "" {
 		parts = append(parts, att.Text)
@@ -131,15 +136,7 @@ func attachmentToFullText(att slack.Attachment) string {
 		parts = append(parts, fmt.Sprintf("Text: %s", att.Text))
 	}
 
-	for _, f := range att.Fields {
-		if f.Title != "" && f.Value != "" {
-			parts = append(parts, fmt.Sprintf("%s: %s", f.Title, f.Value))
-		} else if f.Title != "" {
-			parts = append(parts, f.Title)
-		} else if f.Value != "" {
-			parts = append(parts, f.Value)
-		}
-	}
+	parts = appendAttachmentFields(parts, att.Fields)
 
 	if att.Footer != "" {
 		ts, _ := TimestampToIsoRFC3339(string(att.Ts) + ".000000")

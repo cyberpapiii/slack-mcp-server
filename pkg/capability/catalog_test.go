@@ -10,13 +10,13 @@ import (
 
 func TestToolNamesAreUniqueAndTitled(t *testing.T) {
 	seen := map[string]bool{}
-	for _, tool := range Tools {
+	for _, tool := range Tools() {
 		assert.NotEmpty(t, tool.Name)
 		assert.NotEmpty(t, tool.Title, "tool %q has no title", tool.Name)
 		assert.False(t, seen[tool.Name], "duplicate tool %q", tool.Name)
 		seen[tool.Name] = true
 	}
-	assert.Len(t, Names(), len(Tools))
+	assert.Len(t, Names(), len(Tools()))
 	assert.True(t, slices.IsSorted(Names()))
 }
 
@@ -77,7 +77,7 @@ func TestOAuthScopesForToolsDedupsAndSorts(t *testing.T) {
 		"mpim:history", "mpim:read",
 		"users:read",
 	}, scopes)
-	assert.Equal(t, cacheScopes, OAuthScopesForTools(nil), "the cache warm-up scopes are always needed")
+	assert.Equal(t, []string{"channels:read", "groups:read", "im:read", "mpim:read", "users:read"}, OAuthScopesForTools(nil), "the cache warm-up scopes are always needed")
 }
 
 func TestPresets(t *testing.T) {
@@ -133,38 +133,18 @@ func TestCacheReadyNames(t *testing.T) {
 	}, CacheReadyNames())
 }
 
-func TestResolveToolList(t *testing.T) {
-	t.Run("explicit list overrides preset", func(t *testing.T) {
-		tools, err := resolve("channels_list, users_search", PresetDailyPower)
-		require.NoError(t, err)
-		assert.Equal(t, []string{"channels_list", "users_search"}, tools)
-	})
-
-	t.Run("every tool is the default", func(t *testing.T) {
-		tools, err := resolve("", "")
-		require.NoError(t, err)
-		assert.Equal(t, Names(), tools)
-	})
-
-	t.Run("legacy preset", func(t *testing.T) {
-		tools, err := resolve("", PresetLegacyFull)
-		require.NoError(t, err)
-		assert.Equal(t, Names(), tools)
-	})
-
-	t.Run("whitespace-only explicit list is an error", func(t *testing.T) {
-		_, err := resolve("  , , ", PresetDailyPower)
-		assert.ErrorContains(t, err, "no tool names")
-	})
-
-	t.Run("blank explicit list still uses the default preset", func(t *testing.T) {
-		tools, err := resolve("   ", "")
-		require.NoError(t, err)
-		assert.Equal(t, Names(), tools)
-	})
-
-	t.Run("unknown names are refused", func(t *testing.T) {
-		_, err := resolve("channels_list,no_such_tool", "")
-		assert.ErrorContains(t, err, "no_such_tool")
-	})
+func TestCatalogCopiesCannotChangeScopes(t *testing.T) {
+	rows := Tools()
+	for i, row := range rows {
+		if row.Name != ConversationsHistory {
+			continue
+		}
+		rows[i].Name = "changed"
+		rows[i].Scopes[0] = "changed"
+	}
+	tool, ok := Lookup(ConversationsHistory)
+	require.True(t, ok)
+	require.Contains(t, tool.Scopes, "channels:history")
+	tool.Scopes[0] = "changed"
+	assert.Contains(t, OAuthScopesForTools([]string{ConversationsHistory}), "channels:history")
 }

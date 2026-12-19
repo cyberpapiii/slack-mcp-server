@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -49,10 +50,7 @@ func TestUnitParseParamsToolSearchLimit(t *testing.T) {
 	}
 }
 
-// History default limit "1d" is forbidden with cursor; cursor must win over the duration window.
-func TestUnitParseParamsToolConversationsCursorBeatsDurationLimit(t *testing.T) {
-	ch := &ConversationsHandler{logger: zap.NewNop()}
-
+func TestUnitHistoryCursorOverridesLimit(t *testing.T) {
 	tests := []struct {
 		name       string
 		args       map[string]any
@@ -90,15 +88,23 @@ func TestUnitParseParamsToolConversationsCursorBeatsDurationLimit(t *testing.T) 
 			req := mcp.CallToolRequest{}
 			req.Params.Arguments = tt.args
 
-			params, err := ch.parseParamsToolConversations(context.Background(), req)
+			var params *slack.GetConversationHistoryParameters
+			api := &fakeSlack{history: func(p *slack.GetConversationHistoryParameters) (*slack.GetConversationHistoryResponse, error) {
+				params = p
+				return &slack.GetConversationHistoryResponse{}, nil
+			}}
+			ch := NewConversationsHandler(api, api.pipeline(), zap.NewNop(), Settings{}, Availability{})
+			_, err := ch.ConversationsHistoryHandler(context.Background(), req)
 			require.NoError(t, err)
-			assert.Equal(t, tt.wantLimit, params.limit)
+			require.NotNil(t, params)
+			assert.Equal(t, req.GetString("cursor", ""), params.Cursor)
+			assert.Equal(t, tt.wantLimit, params.Limit)
 			if tt.wantWindow {
-				assert.NotEmpty(t, params.oldest)
-				assert.NotEmpty(t, params.latest)
+				assert.NotEmpty(t, params.Oldest)
+				assert.NotEmpty(t, params.Latest)
 			} else {
-				assert.Empty(t, params.oldest)
-				assert.Empty(t, params.latest)
+				assert.Empty(t, params.Oldest)
+				assert.Empty(t, params.Latest)
 			}
 		})
 	}
@@ -106,22 +112,16 @@ func TestUnitParseParamsToolConversationsCursorBeatsDurationLimit(t *testing.T) 
 
 func TestUnitConversationsGetMessageParamValidation(t *testing.T) {
 	ch := &ConversationsHandler{logger: zap.NewNop()}
-
-	// missing channel_id
 	req := mcp.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"timestamp": "1234567890.123456"}
 	_, err := ch.ConversationsGetMessageHandler(context.Background(), req)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "channel_id")
-
-	// missing timestamp
 	req = mcp.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"channel_id": "C0123456789"}
 	_, err = ch.ConversationsGetMessageHandler(context.Background(), req)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "timestamp")
-
-	// invalid detail value
 	req = mcp.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"channel_id": "C0123456789", "timestamp": "1234567890.123456", "detail": "bogus"}
 	_, err = ch.ConversationsGetMessageHandler(context.Background(), req)

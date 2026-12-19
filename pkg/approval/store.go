@@ -55,15 +55,10 @@ type record struct {
 type Store struct {
 	mu      sync.Mutex
 	records map[string]record
-	now     func() time.Time
 }
 
 func NewStore() *Store {
-	return NewStoreWithClock(time.Now)
-}
-
-func NewStoreWithClock(clock func() time.Time) *Store {
-	return &Store{records: make(map[string]record), now: clock}
+	return &Store{records: make(map[string]record)}
 }
 
 func (s *Store) Prepare(binding Binding) (string, time.Time, error) {
@@ -72,11 +67,11 @@ func (s *Store) Prepare(binding Binding) (string, time.Time, error) {
 		return "", time.Time{}, errors.New("generate approval token")
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
-	expiresAt := s.now().Add(TTL).UTC()
-
 	s.mu.Lock()
+	now := time.Now().UTC()
+	expiresAt := now.Add(TTL)
 	s.records[token] = record{binding: binding, expiresAt: expiresAt}
-	s.pruneLocked(s.now())
+	s.pruneLocked(now)
 	s.mu.Unlock()
 	return token, expiresAt, nil
 }
@@ -93,7 +88,7 @@ func (s *Store) Consume(token string, expected Binding) error {
 	if rec.used {
 		return ErrReplay
 	}
-	if !s.now().Before(rec.expiresAt) {
+	if !time.Now().Before(rec.expiresAt) {
 		delete(s.records, token)
 		return ErrExpired
 	}

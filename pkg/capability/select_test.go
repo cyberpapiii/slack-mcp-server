@@ -27,3 +27,17 @@ func TestSelectPrefersFlagsOverTheEnvironment(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, Names(), tools, "every tool by default")
 }
+
+func TestExplicitSelection(t *testing.T) {
+	empty := func(string) string { return "" }
+	tools, err := Select("channels_list, users_search", PresetDailyPower, empty)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"channels_list", "users_search"}, tools)
+	tools, err = Select("   ", "", empty)
+	require.NoError(t, err)
+	assert.Equal(t, Names(), tools)
+	_, err = Select("  , , ", PresetDailyPower, empty)
+	assert.ErrorContains(t, err, "no tool names")
+	_, err = Select("channels_list,no_such_tool", "", empty)
+	assert.ErrorContains(t, err, "no_such_tool")
+}

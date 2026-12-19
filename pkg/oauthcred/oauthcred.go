@@ -243,7 +243,7 @@ func (m *Manager) Current(ctx context.Context) (Record, error) {
 }
 
 func (m *Manager) commitValidated(ctx context.Context, record Record) (Record, error) {
-	if missing := missingScopes(record.RequiredScopes, record.Scopes); len(missing) != 0 {
+	if missing := MissingScopes(record.RequiredScopes, record.Scopes); len(missing) != 0 {
 		return Record{}, fmt.Errorf("validate rotated OAuth credential: lost required scopes: %s", strings.Join(missing, ","))
 	}
 	if m.validate != nil {
@@ -259,7 +259,8 @@ func (m *Manager) commitValidated(ctx context.Context, record Record) (Record, e
 	return record, nil
 }
 
-func missingScopes(required, actual []string) []string {
+// MissingScopes preserves the order of the required scopes.
+func MissingScopes(required, actual []string) []string {
 	have := make(map[string]struct{}, len(actual))
 	for _, scope := range actual {
 		have[scope] = struct{}{}
@@ -272,6 +273,8 @@ func missingScopes(required, actual []string) []string {
 	}
 	return missing
 }
+
+const LoginTimeout = 10 * time.Minute
 
 type PKCE struct {
 	State       string
@@ -302,7 +305,7 @@ func NewPKCE(redirectURI string) (*PKCE, error) {
 		State: state, Verifier: verifier,
 		Challenge:   base64.RawURLEncoding.EncodeToString(digest[:]),
 		RedirectURI: u.String(),
-		ExpiresAt:   time.Now().Add(10 * time.Minute),
+		ExpiresAt:   time.Now().Add(LoginTimeout),
 		now:         time.Now,
 	}, nil
 }
@@ -348,7 +351,7 @@ func CommitAuthorized(
 	if record.RefreshToken == "" || record.ExpiresAt.IsZero() {
 		return errors.New("authorized OAuth credential is not rotation-capable")
 	}
-	if missing := missingScopes(requiredScopes, record.Scopes); len(missing) != 0 {
+	if missing := MissingScopes(requiredScopes, record.Scopes); len(missing) != 0 {
 		return fmt.Errorf("authorized OAuth credential is missing required scopes: %s", strings.Join(missing, ","))
 	}
 	if validateIdentity == nil {

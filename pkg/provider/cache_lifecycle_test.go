@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/provider/edge"
@@ -97,13 +98,6 @@ func TestUnitRevalidateCachesRefetchesOnlyTheStaleCache(t *testing.T) {
 	assert.True(t, ok, "the refetched users are live")
 }
 
-func TestUnitWarmupNextDelay(t *testing.T) {
-	assert.Equal(t, 30*time.Second, warmupNextDelay(2))
-	assert.Equal(t, 30*time.Second, warmupNextDelay(warmupFastAttempts))
-	assert.Equal(t, 5*time.Minute, warmupNextDelay(warmupFastAttempts+1))
-	assert.Equal(t, 5*time.Minute, warmupNextDelay(100))
-}
-
 // usersFirstClient records which cache fetch reached Slack first and answers
 // with one user and one DM with that user.
 type usersFirstClient struct {
@@ -131,7 +125,7 @@ func TestUnitCacheLifecycleWarmsUsersBeforeChannelsThenReportsReady(t *testing.T
 	ap := newRevalidateProvider(t, client)
 	ready := make(chan struct{})
 
-	ap.runCacheLifecycle(context.Background(), func() { close(ready) })
+	ap.runCacheLifecycle(t.Context(), func() { close(ready) })
 
 	select {
 	case <-ready:
@@ -142,45 +136,71 @@ func TestUnitCacheLifecycleWarmsUsersBeforeChannelsThenReportsReady(t *testing.T
 	assert.Equal(t, "@one", ap.currentChannels().Channels["D1"].Name, "DM names map from the users fetched first")
 }
 
-// The warm-up loop used to sleep between attempts with no way to stop it.
-func TestUnitCacheLifecycleStopsOnCancelBetweenAttempts(t *testing.T) {
+func TestUnitCachedDMUsesCurrentPeerName(t *testing.T) {
 	ap := newRevalidateProvider(t, &countingCacheClient{})
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		ap.runCacheLifecycle(ctx, func() { t.Error("caches cannot be ready") })
-		close(done)
-	}()
-	time.Sleep(20 * time.Millisecond)
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("warm-up loop did not stop on cancel")
-	}
+	ap.usersSnapshot.Store(newUsersCache([]slack.User{{ID: "U1", Name: "renamed"}}))
+	require.NoError(t, os.WriteFile(ap.channelsCachePath, []byte(`[{"id":"D1","im":true,"name":"@old","user":"U1"}]`), 0600))
+	require.NoError(t, ap.RefreshChannels(t.Context()))
+	require.True(t, ap.ChannelsCacheReady())
+	assert.Equal(t, "D1", ap.currentChannels().ChannelsInv["@renamed"])
+	assert.NotContains(t, ap.currentChannels().ChannelsInv, "@old")
+}
+
+func TestUnitCacheLifecycleRetriesUntilCancelled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &countingCacheClient{}
+		ap := newRevalidateProvider(t, client)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			ap.runCacheLifecycle(ctx, func() { t.Error("empty channels cannot be ready") })
+			close(done)
+		}()
+		synctest.Wait()
+		require.Equal(t, int32(1), client.channels.Load())
+		for i, delay := range []time.Duration{30 * time.Second, 30 * time.Second, 5 * time.Minute, 5 * time.Minute} {
+			time.Sleep(delay - time.Nanosecond)
+			synctest.Wait()
+			assert.Equal(t, int32(i+1), client.channels.Load())
+			time.Sleep(time.Nanosecond)
+			synctest.Wait()
+			assert.Equal(t, int32(i+2), client.channels.Load())
+		}
+		cancel()
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("cancel did not interrupt the retry delay")
+		}
+	})
 }
 
 func TestUnitCacheRevalidationLoopRunsOnATimerAndStopsOnCancel(t *testing.T) {
-	client := &countingCacheClient{}
-	ap := newRevalidateProvider(t, client)
-	writeAgedCache(t, ap.usersCachePath, 25*time.Hour)
-	writeAgedCache(t, ap.channelsCachePath, time.Hour)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		ap.runCacheRevalidation(ctx, 5*time.Millisecond)
-		close(done)
-	}()
-	assert.Eventually(t, func() bool { return client.users.Load() == 1 }, time.Second, 5*time.Millisecond)
-	time.Sleep(30 * time.Millisecond)
-	assert.Equal(t, int32(1), client.users.Load(), "a fresh cache is not refetched on later ticks")
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("revalidation loop did not stop on cancel")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		client := &countingCacheClient{}
+		ap := newRevalidateProvider(t, client)
+		writeAgedCache(t, ap.usersCachePath, 25*time.Hour)
+		writeAgedCache(t, ap.channelsCachePath, time.Hour)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ap.startCacheRevalidation(ctx)
+		synctest.Wait()
+		assert.Zero(t, client.users.Load())
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		assert.Equal(t, int32(1), client.users.Load())
+		time.Sleep(2 * time.Hour)
+		synctest.Wait()
+		assert.Equal(t, int32(1), client.users.Load(), "later ticks should leave a fresh cache alone")
+		cancel()
+		synctest.Wait()
+		writeAgedCache(t, ap.usersCachePath, 25*time.Hour)
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		assert.Equal(t, int32(1), client.users.Load(), "cancelled loop refreshed a stale cache")
+	})
 }
 
 // --no-cache and demo credentials mark the caches ready and register the

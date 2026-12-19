@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/provider"
@@ -563,21 +564,23 @@ func TestUnitBackfillUnreadCounts(t *testing.T) {
 // conversations_unreads p50 was 776ms. The reads now overlap, bounded by
 // fanOutWorkers.
 func TestUnitBackfillUnreadCountsFetchesConcurrently(t *testing.T) {
-	ch := newUnreadsTestHandler()
-	fake := &fakeHistoryFetcher{delay: 30 * time.Millisecond, byChannel: map[string]*slack.GetConversationHistoryResponse{}}
-	var channels []UnreadChannel
-	for i := range 8 {
-		id := fmt.Sprintf("C%d", i)
-		fake.byChannel[id] = historyWith(i + 1)
-		channels = append(channels, UnreadChannel{ChannelID: id, LastRead: "1700000000.000000"})
-	}
-	require.True(t, ch.backfillUnreadCounts(context.Background(), mcp.CallToolRequest{}, fake, channels))
+	synctest.Test(t, func(t *testing.T) {
+		ch := newUnreadsTestHandler()
+		fake := &fakeHistoryFetcher{delay: 30 * time.Millisecond, byChannel: map[string]*slack.GetConversationHistoryResponse{}}
+		var channels []UnreadChannel
+		for i := range 8 {
+			id := fmt.Sprintf("C%d", i)
+			fake.byChannel[id] = historyWith(i + 1)
+			channels = append(channels, UnreadChannel{ChannelID: id, LastRead: "1700000000.000000"})
+		}
+		require.True(t, ch.backfillUnreadCounts(context.Background(), mcp.CallToolRequest{}, fake, channels))
 
-	assert.Equal(t, fanOutWorkers, fake.peak, "reads overlap up to the worker bound")
-	for i, c := range channels {
-		assert.Equal(t, fmt.Sprintf("C%d", i), c.ChannelID, "channel order is unchanged")
-		assert.Equal(t, i+1, c.UnreadCount, "each count comes from its own channel's history")
-	}
+		assert.Equal(t, fanOutWorkers, fake.peak, "reads overlap up to the worker bound")
+		for i, c := range channels {
+			assert.Equal(t, fmt.Sprintf("C%d", i), c.ChannelID, "channel order is unchanged")
+			assert.Equal(t, i+1, c.UnreadCount, "each count comes from its own channel's history")
+		}
+	})
 }
 
 // Empty last_read never hits conversations.history / year-1 Oldest.

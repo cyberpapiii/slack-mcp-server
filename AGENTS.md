@@ -92,7 +92,7 @@ A denied channel returns a `permission_denied` tool error that names the variabl
 ```
 cmd/slack-mcp-server/main.go   → flags, cache warmup goroutine, transport
 cmd/slack-mcp-auth/            → OAuth login helper; writes the rotating credential to macOS Keychain
-pkg/capability/catalog.go    → the tool table (names, hints, presets, phases, scopes)
+pkg/capability/              → catalog.go owns tool metadata and scopes, select.go owns presets and CLI/env selection
 pkg/server/                  → registration (server.go), handler wiring (handlers.go), browser gate, middleware; server/auth: API-key auth for sse/http
 pkg/handler/                 → per-family handlers + their tool specs; messages.go is the one message pipeline, csv_result.go the CSV contract, errors.go the one error mapping (TypeError), settings.go startup config, approval.go the prepare/execute gate
 pkg/provider/                → credential mode, Slack clients (WebClient, edge), SWR cache + lifecycle, lookup API (lookup.go), browser session
@@ -138,7 +138,7 @@ If users or channels cache warm-up fails after the 3 fast attempts, the server r
 - Error handling: a handler returns `(nil, err)`; the server's error middleware maps it once through `handler.TypeError` (`pkg/handler/errors.go`), using the catalog's `ReadOnly` flag to decide whether a timeout or 5xx means `outcome_unknown`. Providers return slack-go's errors (`slack.SlackErrorResponse`, `*slack.RateLimitedError`, `slack.StatusCodeError`) wrapped with the operation; Slack codes map through one table there. Validation failures use `invalidArguments`. Destructive tools go through `approvalGate` (`pkg/handler/approval.go`). zap structured logging; avoid `logger.Fatal` on background cache paths
 - Plug sends the server's stderr to `/dev/null`. Set `SLACK_MCP_LOG_FILE` (absolute path) in Plug's `[servers.slack.env]` to see the server's own logs; the live setup writes `~/Library/Logs/slack-mcp-server/server.log`. Each tool call logs one Info line, "Request finished", with tool, duration, error flag and, for a failed call, `error_code`. Handlers log a failure they return to the caller at Debug: the error-recovery middleware already logs it once (Warn for an untyped error, Debug for a `ToolError` or a cancelled call). Keep `logger.Error` for real server faults such as a CSV marshal or a local file write
 - Tool params are not logged at Info by default; set `SLACK_MCP_LOG_PARAMS=debug` to log full params at Info (may include message text). Handlers never log message text or search queries, at any level.
-- Handlers do not log each call: the logger middleware (`pkg/server/server.go`) writes the one line per call and adds params only when `SLACK_MCP_LOG_PARAMS=debug`. Do not pass `request.Params` to a logger elsewhere
+- Handlers do not log each call: the logger middleware (`pkg/server/middleware.go`) writes the one line per call and adds params only when `SLACK_MCP_LOG_PARAMS=debug`. Do not pass `request.Params` to a logger elsewhere
 
 ## Local-only working tree notes
 

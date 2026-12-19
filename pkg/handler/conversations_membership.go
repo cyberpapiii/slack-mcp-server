@@ -11,6 +11,11 @@ import (
 	"go.uber.org/zap"
 )
 
+type markParams struct {
+	channel string
+	ts      string
+}
+
 func (ch *ConversationsHandler) ConversationsMarkHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 
 	params, err := ch.parseParamsToolMark(ctx, request)

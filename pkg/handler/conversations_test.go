@@ -1,8 +1,8 @@
 package handler
 
 import (
+	"context"
 	"fmt"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,221 +17,51 @@ import (
 )
 
 func TestUnitParseFlexibleDate(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    string
-		wantDate string
-		wantErr  bool
-	}{
-		// Standard formats
-		{
-			name:     "YYYY-MM-DD",
-			input:    "2025-07-15",
-			wantDate: "2025-07-15",
-			wantErr:  false,
-		},
-		{
-			name:     "YYYY/MM/DD",
-			input:    "2025/07/15",
-			wantDate: "2025-07-15",
-			wantErr:  false,
-		},
-
-		// Flexible month-year formats
-		{
-			name:     "Month Year - July 2025",
-			input:    "July 2025",
-			wantDate: "2025-07-01",
-			wantErr:  false,
-		},
-		{
-			name:     "Year Month - 2025 July",
-			input:    "2025 July",
-			wantDate: "2025-07-01",
-			wantErr:  false,
-		},
-		{
-			name:     "Abbreviated Month Year - Jul 2025",
-			input:    "Jul 2025",
-			wantDate: "2025-07-01",
-			wantErr:  false,
-		},
-		{
-			name:     "Year Abbreviated Month - 2025 Jul",
-			input:    "2025 Jul",
-			wantDate: "2025-07-01",
-			wantErr:  false,
-		},
-		{
-			name:     "Case insensitive - july 2025",
-			input:    "july 2025",
-			wantDate: "2025-07-01",
-			wantErr:  false,
-		},
-		{
-			name:     "Case insensitive - JULY 2025",
-			input:    "JULY 2025",
-			wantDate: "2025-07-01",
-			wantErr:  false,
-		},
-
-		// Day-Month-Year formats
-		{
-			name:     "1-July-2025",
-			input:    "1-July-2025",
-			wantDate: "2025-07-01",
-			wantErr:  false,
-		},
-		{
-			name:     "July-25-2025",
-			input:    "July-25-2025",
-			wantDate: "2025-07-25",
-			wantErr:  false,
-		},
-		{
-			name:     "July 10 2025",
-			input:    "July 10 2025",
-			wantDate: "2025-07-10",
-			wantErr:  false,
-		},
-		{
-			name:     "10 July 2025",
-			input:    "10 July 2025",
-			wantDate: "2025-07-10",
-			wantErr:  false,
-		},
-		{
-			name:     "31-December-2025",
-			input:    "31-December-2025",
-			wantDate: "2025-12-31",
-			wantErr:  false,
-		},
-		{
-			name:     "2025 July 10",
-			input:    "2025 July 10",
-			wantDate: "2025-07-10",
-			wantErr:  false,
-		},
-
-		// Various month names
-		{
-			name:     "January full name",
-			input:    "January 2025",
-			wantDate: "2025-01-01",
-			wantErr:  false,
-		},
-		{
-			name:     "February abbreviated",
-			input:    "Feb 2025",
-			wantDate: "2025-02-01",
-			wantErr:  false,
-		},
-		{
-			name:     "September with Sept abbreviation",
-			input:    "Sept 2025",
-			wantDate: "2025-09-01",
-			wantErr:  false,
-		},
-
-		// Relative dates
-		{
-			name:     "today",
-			input:    "today",
-			wantDate: time.Now().UTC().Format("2006-01-02"),
-			wantErr:  false,
-		},
-		{
-			name:     "yesterday",
-			input:    "yesterday",
-			wantDate: time.Now().UTC().AddDate(0, 0, -1).Format("2006-01-02"),
-			wantErr:  false,
-		},
-		{
-			name:     "Today with capital T",
-			input:    "Today",
-			wantDate: time.Now().UTC().Format("2006-01-02"),
-			wantErr:  false,
-		},
-		{
-			name:     "Yesterday with capital Y",
-			input:    "Yesterday",
-			wantDate: time.Now().UTC().AddDate(0, 0, -1).Format("2006-01-02"),
-			wantErr:  false,
-		},
-		{
-			name:     "TODAY all caps",
-			input:    "TODAY",
-			wantDate: time.Now().UTC().Format("2006-01-02"),
-			wantErr:  false,
-		},
-		{
-			name:     "YESTERDAY all caps",
-			input:    "YESTERDAY",
-			wantDate: time.Now().UTC().AddDate(0, 0, -1).Format("2006-01-02"),
-			wantErr:  false,
-		},
-		{
-			name:     "tomorrow",
-			input:    "tomorrow",
-			wantDate: time.Now().UTC().AddDate(0, 0, 1).Format("2006-01-02"),
-			wantErr:  false,
-		},
-		{
-			name:     "5 days ago",
-			input:    "5 days ago",
-			wantDate: time.Now().UTC().AddDate(0, 0, -5).Format("2006-01-02"),
-			wantErr:  false,
-		},
-		{
-			name:     "1 day ago",
-			input:    "1 day ago",
-			wantDate: time.Now().UTC().AddDate(0, 0, -1).Format("2006-01-02"),
-			wantErr:  false,
-		},
-
-		// Edge cases
-		{
-			name:     "Whitespace trimming",
-			input:    "  July 2025  ",
-			wantDate: "2025-07-01",
-			wantErr:  false,
-		},
-		{
-			name:     "Invalid month name",
-			input:    "Jully 2025",
-			wantDate: "",
-			wantErr:  true,
-		},
-		{
-			name:     "Invalid date format",
-			input:    "2025-13-01",
-			wantDate: "",
-			wantErr:  true,
-		},
-		{
-			name:     "Invalid day for month",
-			input:    "31-February-2025",
-			wantDate: "",
-			wantErr:  true,
-		},
-		{
-			name:     "Empty string",
-			input:    "",
-			wantDate: "",
-			wantErr:  true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, gotDate, err := parseFlexibleDate(tt.input)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("parseFlexibleDate() error = %v, wantErr %v", err, tt.wantErr)
+	now := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
+	for _, tt := range []struct{ input, want string }{
+		{"2025-07-15", "2025-07-15"},
+		{"2025/07/15", "2025-07-15"},
+		{"July 2025", "2025-07-01"},
+		{"2025 July", "2025-07-01"},
+		{"Jul 2025", "2025-07-01"},
+		{"2025 Jul", "2025-07-01"},
+		{"july 2025", "2025-07-01"},
+		{"JULY 2025", "2025-07-01"},
+		{"1-July-2025", "2025-07-01"},
+		{"July-25-2025", "2025-07-25"},
+		{"July 10 2025", "2025-07-10"},
+		{"10 July 2025", "2025-07-10"},
+		{"31-December-2025", "2025-12-31"},
+		{"2025 July 10", "2025-07-10"},
+		{"January 2025", "2025-01-01"},
+		{"Feb 2025", "2025-02-01"},
+		{"Sept 2025", "2025-09-01"},
+		{"today", "2026-01-01"},
+		{"yesterday", "2025-12-31"},
+		{"Today", "2026-01-01"},
+		{"Yesterday", "2025-12-31"},
+		{"TODAY", "2026-01-01"},
+		{"YESTERDAY", "2025-12-31"},
+		{"tomorrow", "2026-01-02"},
+		{"5 days ago", "2025-12-27"},
+		{"1 day ago", "2025-12-31"},
+		{"  July 2025  ", "2025-07-01"},
+		{"Jully 2025", ""},
+		{"2025-13-01", ""},
+		{"31-February-2025", ""},
+		{"", ""},
+		{"999999999999999999999999 days ago", ""},
+		{"2024-Sept-2", "2024-09-02"},
+		{"February 29, 2024", "2024-02-29"},
+	} {
+		t.Run(tt.input, func(t *testing.T) {
+			_, got, err := parseFlexibleDate(tt.input, now)
+			if tt.want == "" {
+				require.Error(t, err)
 				return
 			}
-			if !tt.wantErr && gotDate != tt.wantDate {
-				t.Errorf("parseFlexibleDate() gotDate = %v, want %v", gotDate, tt.wantDate)
-			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
@@ -241,7 +71,7 @@ func BenchmarkParseFlexibleDate(b *testing.B) {
 	for _, input := range inputs {
 		b.Run(input, func(b *testing.B) {
 			for b.Loop() {
-				_, _, _ = parseFlexibleDate(input)
+				_, _, _ = parseFlexibleDate(input, time.Now())
 			}
 		})
 	}
@@ -354,60 +184,27 @@ func TestUnitBuildDateFiltersUnit(t *testing.T) {
 }
 
 func TestUnitLimitByExpression_Valid(t *testing.T) {
-	now := time.Now()
-
-	oneMonthAgo := now.AddDate(0, -1, 0)
-	twoMonthsAgo := now.AddDate(0, -2, 0)
-
-	oneMonthSpan := int64(now.Sub(oneMonthAgo).Seconds())
-	twoMonthSpan := int64(now.Sub(twoMonthsAgo).Seconds())
-
-	const tolerance = 86400
-
-	tests := []struct {
-		name    string
-		input   string
-		minSecs int64 // inclusive
-		maxSecs int64 // exclusive
-	}{
-		{"6 hours", "6h", 6 * 3600, 6*3600 + 1},
-		{"1 day", "1d", 0, 86400},
-		{"2 days", "2d", 86400, 172800},
-		{"1 week", "1w", 6 * 86400, 7 * 86400},
-		{"2 weeks", "2w", 13 * 86400, 14 * 86400},
-		{"1 month", "1m", oneMonthSpan - tolerance, oneMonthSpan + tolerance},
-		{"2 months", "2m", twoMonthSpan - tolerance, twoMonthSpan + tolerance},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			slackLimit, oldestStr, latestStr, err := limitByExpression(tt.input)
-			if err != nil {
-				t.Fatalf("expected no error for %q, got %v", tt.input, err)
-			}
-			if slackLimit != 100 {
-				t.Errorf("expected slackLimit=100 for %q, got %d", tt.input, slackLimit)
-			}
-
-			o, err := strconv.ParseInt(strings.TrimSuffix(oldestStr, ".000000"), 10, 64)
-			if err != nil {
-				t.Fatalf("invalid oldest timestamp %q: %v", oldestStr, err)
-			}
-			l, err := strconv.ParseInt(strings.TrimSuffix(latestStr, ".000000"), 10, 64)
-			if err != nil {
-				t.Fatalf("invalid latest timestamp %q: %v", latestStr, err)
-			}
-
-			if l <= o {
-				t.Errorf("for %q expected latest(%d) > oldest(%d)", tt.input, l, o)
-			}
-			diff := l - o
-			if diff < tt.minSecs || diff >= tt.maxSecs {
-				t.Errorf(
-					"for %q expected span in [%d, %d), got %d",
-					tt.input, tt.minSecs, tt.maxSecs, diff,
-				)
-			}
+	zone, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	now := time.Date(2026, 11, 1, 12, 30, 0, 0, zone)
+	// Fall-back Sunday has 25 hours. Calendar windows must still start at local midnight.
+	for _, tt := range []struct{ limit, start string }{
+		{"6h", "2026-11-01T06:30:00-05:00"},
+		{"1d", "2026-11-01T00:00:00-04:00"},
+		{"2d", "2026-10-31T00:00:00-04:00"},
+		{"1w", "2026-10-26T00:00:00-04:00"},
+		{"2w", "2026-10-19T00:00:00-04:00"},
+		{"1m", "2026-10-01T00:00:00-04:00"},
+		{"2m", "2026-09-01T00:00:00-04:00"},
+	} {
+		t.Run(tt.limit, func(t *testing.T) {
+			start, err := time.Parse(time.RFC3339, tt.start)
+			require.NoError(t, err)
+			limit, oldest, latest, err := limitByExpression(tt.limit, now)
+			require.NoError(t, err)
+			assert.Equal(t, 100, limit)
+			assert.Equal(t, fmt.Sprintf("%d.000000", start.Unix()), oldest)
+			assert.Equal(t, fmt.Sprintf("%d.000000", now.Unix()), latest)
 		})
 	}
 }
@@ -425,7 +222,7 @@ func TestUnitLimitByExpression_Invalid(t *testing.T) {
 
 	for _, input := range invalid {
 		t.Run(input, func(t *testing.T) {
-			_, _, _, err := limitByExpression(input)
+			_, _, _, err := limitByExpression(input, time.Now())
 			if err == nil {
 				t.Errorf("expected error for %q, got nil", input)
 			}
@@ -473,22 +270,12 @@ func TestUnitSendStatus(t *testing.T) {
 	})
 }
 
-func TestUnitFormatThreadTs(t *testing.T) {
-	tests := []struct {
-		name  string
-		input string
-		want  string
-	}{
-		{"empty returns top-level", "", "(top-level message)"},
-		{"timestamp passes through", "1234567890.123456", "1234567890.123456"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := formatThreadTs(tt.input)
-			if got != tt.want {
-				t.Errorf("formatThreadTs(%q) = %q, want %q", tt.input, got, tt.want)
-			}
-		})
+func TestUnitDraftPreviewThread(t *testing.T) {
+	ch := NewConversationsHandler(nil, MessagePipeline{}, zap.NewNop(), Settings{}, Availability{})
+	for ts, want := range map[string]string{"": "(top-level message)", "1234567890.123456": "1234567890.123456"} {
+		result, err := ch.ConversationsDraftMessageHandler(context.Background(), toolRequest(map[string]any{"channel_id": "C1234567890", "thread_ts": ts, "text": "hi", "content_type": "text/plain"}))
+		require.NoError(t, err)
+		assert.Contains(t, result.Content[0].(mcp.TextContent).Text, "Thread: "+want+"\n")
 	}
 }
 

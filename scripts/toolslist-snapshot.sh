@@ -26,7 +26,7 @@ req='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"
 raw="$(printf '%s\n' "$req" | env -i PATH="$PATH" HOME="$HOME" \
   SLACK_MCP_XOXC_TOKEN=demo SLACK_MCP_XOXD_TOKEN=demo \
   SLACK_MCP_TOOL_PRESET="$preset" SLACK_MCP_LOG_LEVEL=error \
-  "$bin" --transport stdio 2>/dev/null || true)"
+  "$bin" --transport stdio)"
 
 printf '%s\n' "$raw" | grep -m1 '"id":2' > "$out"
 

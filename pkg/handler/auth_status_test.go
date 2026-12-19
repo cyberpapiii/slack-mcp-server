@@ -37,7 +37,7 @@ func TestUnitAuthStatusHandler_ReturnsJSONSummary(t *testing.T) {
 	assert.Contains(t, body, "summary")
 
 	availability := structured.Data.CapabilityAvailability
-	assert.Len(t, availability, len(capability.Tools), "every catalog tool is reported")
+	assert.Len(t, availability, len(capability.Names()), "every catalog tool is reported")
 	assert.Equal(t, "browser_session_required", availability[capability.SavedList])
 	assert.Equal(t, "not_enabled", availability[capability.DNDGet])
 }

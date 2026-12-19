@@ -100,7 +100,6 @@ func parseChoices(name, raw string, allowed, def []string) ([]string, error) {
 	return values, nil
 }
 
-// parseChoice is parseChoices for an argument that takes one value.
 func parseChoice(name, raw string, allowed []string, def string) (string, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" {
@@ -116,7 +115,6 @@ func unsupportedChoice(name, value string, allowed []string) error {
 	return invalidArguments(fmt.Sprintf("unsupported %s %q: must be one of %s", name, value, strings.Join(allowed, ", ")))
 }
 
-// quotedList renders values as 'a', 'b', 'c' for a schema description.
 func quotedList(values []string) string {
 	return "'" + strings.Join(values, "', '") + "'"
 }

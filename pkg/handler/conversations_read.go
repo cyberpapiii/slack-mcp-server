@@ -3,18 +3,29 @@ package handler
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
-	"github.com/korotovsky/slack-mcp-server/pkg/provider"
+	"github.com/korotovsky/slack-mcp-server/pkg/text"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/slack-go/slack"
 	"go.uber.org/zap"
 )
 
-// ConversationsGetMessageHandler fetches one message by channel + timestamp
-// (MsgID from compact CSV / attachment-truncation receipt; optional detail:full).
-func (ch *ConversationsHandler) ConversationsGetMessageHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+const defaultConversationsNumericLimit = 50
 
+type conversationParams struct {
+	mode     text.OutputMode
+	channel  string
+	limit    int
+	oldest   string
+	latest   string
+	cursor   string
+	activity bool
+}
+
+func (ch *ConversationsHandler) ConversationsGetMessageHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	rawChannel := request.GetString("channel_id", "")
 	if rawChannel == "" {
 		return nil, invalidArguments("channel_id is required")
@@ -43,58 +54,28 @@ func (ch *ConversationsHandler) ConversationsGetMessageHandler(ctx context.Conte
 }
 
 func (ch *ConversationsHandler) ConversationsHistoryHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
 	params, err := ch.parseParamsToolConversations(ctx, request)
 	if err != nil {
 		ch.logger.Debug("Failed to parse history params", zap.Error(err))
 		return nil, err
 	}
-	mode, err := ch.settings.outputMode(request)
-	if err != nil {
-		return nil, err
-	}
-	ch.logger.Debug("History params parsed",
-		zap.String("channel", params.channel),
-		zap.Int("limit", params.limit),
-		zap.String("oldest", params.oldest),
-		zap.String("latest", params.latest),
-		zap.Bool("include_activity", params.activity),
-	)
-
-	historyParams := slack.GetConversationHistoryParameters{
+	history, err := ch.api.GetConversationHistoryContext(ctx, &slack.GetConversationHistoryParameters{
 		ChannelID: params.channel,
 		Limit:     params.limit,
 		Oldest:    params.oldest,
 		Latest:    params.latest,
 		Cursor:    params.cursor,
-		Inclusive: false,
-	}
-	history, err := ch.api.GetConversationHistoryContext(ctx, &historyParams)
+	})
 	if err != nil {
-		ch.logger.Debug("GetConversationHistoryContext failed", zap.Error(err))
 		return nil, err
 	}
-
-	ch.logger.Debug("Fetched conversation history", zap.Int("message_count", len(history.Messages)))
-
-	messages := ch.messages.rows(ctx, history.Messages, params.channel, params.activity, mode)
-
-	nextCursor := ""
-	if history.HasMore {
-		nextCursor = history.ResponseMetaData.NextCursor
-	}
-	return marshalMessagesToCSV(messages, ch.messages.render(mode, SlackResultMeta(nextCursor, false, "")))
+	return ch.conversationPage(ctx, params, history.Messages, history.HasMore, history.ResponseMetaData.NextCursor)
 }
 
 func (ch *ConversationsHandler) ConversationsRepliesHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
 	params, err := ch.parseParamsToolConversations(ctx, request)
 	if err != nil {
 		ch.logger.Debug("Failed to parse replies params", zap.Error(err))
-		return nil, err
-	}
-	mode, err := ch.settings.outputMode(request)
-	if err != nil {
 		return nil, err
 	}
 	threadTs := request.GetString("thread_ts", "")
@@ -110,56 +91,22 @@ func (ch *ConversationsHandler) ConversationsRepliesHandler(ctx context.Context,
 		Oldest:    params.oldest,
 		Latest:    params.latest,
 		Cursor:    params.cursor,
-		Inclusive: false,
 	}
 	replies, hasMore, nextCursor, err := ch.api.GetConversationRepliesContext(ctx, &repliesParams)
 	if err != nil {
 		ch.logger.Debug("GetConversationRepliesContext failed", zap.Error(err))
 		return nil, err
 	}
-	ch.logger.Debug("Fetched conversation replies", zap.Int("count", len(replies)))
 
-	messages := ch.messages.rows(ctx, replies, params.channel, params.activity, mode)
+	return ch.conversationPage(ctx, params, replies, hasMore, nextCursor)
+}
+
+func (ch *ConversationsHandler) conversationPage(ctx context.Context, params *conversationParams, page []slack.Message, hasMore bool, nextCursor string) (*mcp.CallToolResult, error) {
+	messages := ch.messages.rows(ctx, page, params.channel, params.activity, params.mode)
 	if !hasMore {
 		nextCursor = ""
 	}
-	return marshalMessagesToCSV(messages, ch.messages.render(mode, SlackResultMeta(nextCursor, false, "")))
-}
-
-func (ch *ConversationsHandler) ConversationsSearchHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
-	params, err := ch.parseParamsToolSearch(ctx, request)
-	if err != nil {
-		ch.logger.Debug("Failed to parse search params", zap.Error(err))
-		return nil, err
-	}
-	mode, err := ch.settings.outputMode(request)
-	if err != nil {
-		return nil, err
-	}
-	ch.logger.Debug("Search params parsed", zap.Int("limit", params.limit), zap.Int("page", params.page))
-
-	searchParams := slack.SearchParameters{
-		Sort:          params.sort,
-		SortDirection: slack.DEFAULT_SEARCH_SORT_DIR,
-		Highlight:     false,
-		Count:         params.limit,
-		Page:          params.page,
-	}
-
-	messagesRes, _, err := ch.api.SearchContext(ctx, params.query, searchParams)
-	if err != nil {
-		ch.logger.Debug("Slack SearchContext failed", zap.Error(err))
-		return nil, err
-	}
-	ch.logger.Debug("Search completed", zap.Int("matches", len(messagesRes.Matches)))
-
-	messages := ch.messages.searchRows(ctx, messagesRes.Matches, mode)
-	nextCursor := ""
-	if messagesRes.Pagination.Page < messagesRes.Pagination.PageCount {
-		nextCursor = encodePageCursor(messagesRes.Pagination.Page + 1)
-	}
-	return marshalMessagesToCSV(messages, ch.messages.render(mode, SlackResultMeta(nextCursor, false, "")))
+	return marshalMessagesToCSV(messages, ch.messages.render(params.mode, SlackResultMeta(nextCursor, false, "")))
 }
 
 func (ch *ConversationsHandler) parseParamsToolConversations(ctx context.Context, request mcp.CallToolRequest) (*conversationParams, error) {
@@ -169,140 +116,70 @@ func (ch *ConversationsHandler) parseParamsToolConversations(ctx context.Context
 		return nil, invalidArguments("channel_id must be a string")
 	}
 
-	limit := request.GetString("limit", "")
-	cursor := request.GetString("cursor", "")
-	activity := request.GetBool("include_activity_messages", false)
-
-	var (
-		paramLimit  int
-		paramOldest string
-		paramLatest string
-		err         error
-	)
-	isDurationLimit := strings.HasSuffix(limit, "h") || strings.HasSuffix(limit, "d") || strings.HasSuffix(limit, "w") || strings.HasSuffix(limit, "m")
-	if isDurationLimit && cursor != "" {
-		// A cursor carries its own position; a time window would fight it.
-		ch.logger.Debug("Ignoring duration limit because a cursor was provided",
-			zap.String("limit", limit),
-			zap.String("cursor", cursor),
-		)
-	} else if isDurationLimit {
-		paramLimit, paramOldest, paramLatest, err = limitByExpression(limit)
-		if err != nil {
-			ch.logger.Debug("Invalid duration limit", zap.String("limit", limit), zap.Error(err))
-			return nil, err
+	params := &conversationParams{cursor: request.GetString("cursor", ""), activity: request.GetBool("include_activity_messages", false)}
+	var err error
+	// A cursor carries its own position and takes precedence over any limit.
+	if params.cursor == "" {
+		limit := request.GetString("limit", "")
+		if limit != "" && strings.ContainsRune("hdwm", rune(limit[len(limit)-1])) {
+			params.limit, params.oldest, params.latest, err = limitByExpression(limit, time.Now())
+		} else {
+			params.limit, err = limitByNumeric(limit)
 		}
-	} else if cursor == "" {
-		paramLimit, err = limitByNumeric(limit, defaultConversationsNumericLimit)
 		if err != nil {
-			ch.logger.Debug("Invalid numeric limit", zap.String("limit", limit), zap.Error(err))
 			return nil, err
 		}
 	}
-
-	channel, err = ch.messages.channelID(ctx, channel)
+	params.channel, err = ch.messages.channelID(ctx, channel)
 	if err != nil {
 		return nil, err
 	}
-
-	return &conversationParams{
-		channel:  channel,
-		limit:    paramLimit,
-		oldest:   paramOldest,
-		latest:   paramLatest,
-		cursor:   cursor,
-		activity: activity,
-	}, nil
+	params.mode, err = ch.settings.outputMode(request)
+	if err != nil {
+		return nil, err
+	}
+	return params, nil
 }
 
-func (ch *ConversationsHandler) parseParamsToolSearch(ctx context.Context, req mcp.CallToolRequest) (*searchParams, error) {
-	rawQuery := strings.TrimSpace(req.GetString("search_query", ""))
-	freeText, filters := splitQuery(rawQuery)
-
-	if req.GetBool("filter_threads_only", false) {
-		addFilter(filters, "is", "thread")
+func limitByNumeric(limit string) (int, error) {
+	if limit == "" {
+		return defaultConversationsNumericLimit, nil
 	}
-	if has := req.GetString("filter_has", ""); has != "" {
-		addFilter(filters, "has", has)
-	}
-	if chName := req.GetString("filter_in_channel", ""); chName != "" {
-		f, err := ch.channelFilter(chName)
-		if err != nil {
-			ch.logger.Debug("Invalid channel filter", zap.String("filter", chName), zap.Error(err))
-			return nil, err
-		}
-		addFilter(filters, "in", f)
-	} else if im := strings.TrimSpace(req.GetString("filter_in_im_or_mpim", "")); im != "" {
-		var (
-			f   string
-			err error
-		)
-		// The tool description documents the 'D1234567890' conversation-ID
-		// form, which is not a user ID and must be resolved via the channels
-		// cache rather than the users map.
-		if kind := provider.ClassifyID(im); kind == provider.IDDirectMessage || kind == provider.IDGroup {
-			f, err = conversationFilter(ch.api.Directory(), im)
-		} else {
-			f, err = ch.userFilter(ctx, im)
-		}
-		if err != nil {
-			ch.logger.Debug("Invalid IM/MPIM filter", zap.String("filter", im), zap.Error(err))
-			return nil, err
-		}
-		addFilter(filters, "in", f)
-	}
-	if with := req.GetString("filter_users_with", ""); with != "" {
-		f, err := ch.userFilter(ctx, with)
-		if err != nil {
-			ch.logger.Debug("Invalid with-user filter", zap.String("filter", with), zap.Error(err))
-			return nil, err
-		}
-		addFilter(filters, "with", f)
-	}
-	if from := req.GetString("filter_users_from", ""); from != "" {
-		f, err := ch.userFilter(ctx, from)
-		if err != nil {
-			ch.logger.Debug("Invalid from-user filter", zap.String("filter", from), zap.Error(err))
-			return nil, err
-		}
-		addFilter(filters, "from", f)
-	}
-
-	dateMap, err := buildDateFilters(
-		req.GetString("filter_date_before", ""),
-		req.GetString("filter_date_after", ""),
-		req.GetString("filter_date_on", ""),
-		req.GetString("filter_date_during", ""),
-	)
+	n, err := strconv.Atoi(limit)
 	if err != nil {
-		ch.logger.Debug("Invalid date filters", zap.Error(err))
-		return nil, err
+		return 0, invalidArguments(fmt.Sprintf("invalid limit %q: use a number of messages (e.g. 50) or a time range such as 6h, 1d, 1w, or 1m", limit))
 	}
-	for key, val := range dateMap {
-		addFilter(filters, key, val)
+	return n, nil
+}
+
+func limitByExpression(limit string, now time.Time) (slackLimit int, oldest, latest string, err error) {
+	if len(limit) < 2 {
+		return 0, "", "", invalidArguments(fmt.Sprintf("invalid duration limit %q: too short", limit))
 	}
-
-	finalQuery := buildQuery(freeText, filters)
-	limit := pageLimit(req, defaultSearchMessagesLimit, maxSearchMessagesLimit)
-
-	sort := req.GetString("sort", "score")
-	if sort != "score" && sort != "timestamp" {
-		return nil, invalidArguments(fmt.Sprintf("invalid sort: %q (must be 'score' or 'timestamp')", sort))
+	suffix := limit[len(limit)-1]
+	numStr := limit[:len(limit)-1]
+	n, err := strconv.Atoi(numStr)
+	if err != nil || n <= 0 {
+		return 0, "", "", invalidArguments(fmt.Sprintf("invalid duration limit %q: must be a positive integer followed by 'h', 'd', 'w', or 'm'", limit))
 	}
+	loc := now.Location()
+	startOfToday := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
 
-	page, err := decodePageCursor(req.GetString("cursor", ""))
-	if err != nil {
-		return nil, err
+	var oldestTime time.Time
+	switch suffix {
+	case 'h':
+		// Hours are a rolling window. The day-based ranges snap to local midnight.
+		oldestTime = now.Add(-time.Duration(n) * time.Hour)
+	case 'd':
+		oldestTime = startOfToday.AddDate(0, 0, -n+1)
+	case 'w':
+		oldestTime = startOfToday.AddDate(0, 0, -n*7+1)
+	case 'm':
+		oldestTime = startOfToday.AddDate(0, -n, 0)
+	default:
+		return 0, "", "", invalidArguments(fmt.Sprintf("invalid duration limit %q: must end in 'h', 'd', 'w', or 'm'", limit))
 	}
-
-	ch.logger.Debug("Search parameters built",
-		zap.Int("limit", limit),
-		zap.Int("page", page),
-	)
-	return &searchParams{
-		query: finalQuery,
-		limit: limit,
-		page:  page,
-		sort:  sort,
-	}, nil
+	latest = fmt.Sprintf("%d.000000", now.Unix())
+	oldest = fmt.Sprintf("%d.000000", oldestTime.Unix())
+	return 100, oldest, latest, nil
 }

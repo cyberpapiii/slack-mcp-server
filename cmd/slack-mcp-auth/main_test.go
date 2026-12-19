@@ -1,12 +1,11 @@
 package main
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
 	"github.com/korotovsky/slack-mcp-server/pkg/oauthcred"
@@ -16,6 +15,7 @@ import (
 )
 
 func TestBuildAuthorizationURLUsesUserScopesAndPKCE(t *testing.T) {
+	t.Cleanup(slackhttp.SetGovSlack(false))
 	authorization, err := oauthcred.NewPKCE(defaultRedirectURI)
 	require.NoError(t, err)
 
@@ -90,14 +90,16 @@ func TestLoginScopesFollowTheEnabledTools(t *testing.T) {
 	assert.Contains(t, legacy, "chat:write", "an explicit --preset replaces the inherited list")
 	assert.Contains(t, legacy, "dnd:write")
 
-	_, err := parseLoginOptions([]string{"--enabled-tools", "no_such_tool"})
+	options, err := parseLoginOptions([]string{"--enabled-tools", "no_such_tool"})
 	require.NoError(t, err)
-	_, err = toolSelection{enabledTools: "no_such_tool"}.scopes()
+	_, err = options.tools.scopes()
 	assert.ErrorContains(t, err, "no_such_tool")
 }
 
 func TestLoginRequiresExpectedIdentity(t *testing.T) {
 	t.Setenv("SLACK_MCP_OAUTH_CLIENT_ID", "client-id")
+	t.Setenv("SLACK_MCP_OAUTH_TEAM_ID", "")
+	t.Setenv("SLACK_MCP_OAUTH_USER_ID", "")
 	err := runLogin([]string{"--no-open"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "team and user IDs")
@@ -116,31 +118,34 @@ func TestCallbackRejectsWrongStateWithoutConsumingLogin(t *testing.T) {
 }
 
 func TestCallbackAcceptsOnlyOneValidRequest(t *testing.T) {
-	results := make(chan callbackResult, 1)
-	server := callbackServer(results, "expected")
-	firstDone := make(chan struct{})
-	go func() {
-		request := httptest.NewRequest(http.MethodGet, "/oauth/callback?code=first&state=expected", nil)
+	synctest.Test(t, func(t *testing.T) {
+		results := make(chan callbackResult, 1)
+		server := callbackServer(results, "expected")
+		firstDone := make(chan struct{})
+		go func() {
+			request := httptest.NewRequest(http.MethodGet, "/oauth/callback?code=first&state=expected", nil)
+			response := httptest.NewRecorder()
+			server.Handler.ServeHTTP(response, request)
+			assert.Equal(t, http.StatusOK, response.Code)
+			close(firstDone)
+		}()
+		synctest.Wait()
+		require.Len(t, results, 1)
+		result := <-results
+
+		request := httptest.NewRequest(http.MethodGet, "/oauth/callback?code=second&state=expected", nil)
 		response := httptest.NewRecorder()
 		server.Handler.ServeHTTP(response, request)
-		assert.Equal(t, http.StatusOK, response.Code)
-		close(firstDone)
-	}()
-	result := <-results
+		assert.Equal(t, http.StatusConflict, response.Code)
+		result.done <- nil
 
-	request := httptest.NewRequest(http.MethodGet, "/oauth/callback?code=second&state=expected", nil)
-	response := httptest.NewRecorder()
-	server.Handler.ServeHTTP(response, request)
-	assert.Equal(t, http.StatusConflict, response.Code)
-	result.done <- nil
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	select {
-	case <-firstDone:
-	case <-ctx.Done():
-		t.Fatal("first callback did not finish")
-	}
+		synctest.Wait()
+		select {
+		case <-firstDone:
+		default:
+			t.Fatal("first callback did not finish")
+		}
+	})
 }
 
 func TestBuildAuthorizationURLFollowsGovSlack(t *testing.T) {

@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/approval"
@@ -11,10 +12,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func newTestListsHandler(api ListsAPI) *ListsHandler {
-	return NewListsHandler(api, userIdentity)
-}
 
 type fakeListsAPI struct {
 	item        provider.ListItem
@@ -50,7 +47,7 @@ func TestUnitListsHandlerReturnsTypedPagination(t *testing.T) {
 		Items:      []provider.ListItem{{ID: "Rec1", ListID: "F1", Fields: []provider.ListFieldValue{}}},
 		NextCursor: "next",
 	}}
-	handler := newTestListsHandler(api)
+	handler := NewListsHandler(api, userIdentity)
 	result, err := served(handler.ListItems(context.Background(), toolRequest(map[string]any{"list_id": "F1", "limit": 25})))
 	require.NoError(t, err)
 	structured, ok := result.StructuredContent.(ToolResult[provider.ListItemsPage])
@@ -70,7 +67,7 @@ func TestUnitListsDeleteRequiresFreshExactPreview(t *testing.T) {
 		Fields: []provider.ListFieldValue{{ColumnID: "Col1", Text: "Before"}},
 	}
 	api := &fakeListsAPI{item: item}
-	handler := newTestListsHandler(api)
+	handler := NewListsHandler(api, userIdentity)
 
 	prepared, err := served(handler.DeleteItem(context.Background(), toolRequest(map[string]any{"action": "prepare", "list_id": "F1", "item_id": "Rec1"})))
 	require.NoError(t, err)
@@ -90,30 +87,31 @@ func TestUnitListsDeleteRequiresFreshExactPreview(t *testing.T) {
 }
 
 func TestUnitListsDeleteRejectsChangedOrExpiredStateWithoutMutation(t *testing.T) {
-	item := provider.ListItem{ID: "Rec1", ListID: "F1", UpdatedTimestamp: "100.1", Fields: []provider.ListFieldValue{{ColumnID: "Col1", Text: "Before"}}}
-	api := &fakeListsAPI{item: item}
-	now := time.Date(2026, 8, 9, 12, 0, 0, 0, time.UTC)
-	clock := now
-	handler := NewListsHandler(api, userIdentity)
-	handler.approvals.store = approval.NewStoreWithClock(func() time.Time { return clock })
+	synctest.Test(t, func(t *testing.T) {
+		item := provider.ListItem{ID: "Rec1", ListID: "F1", UpdatedTimestamp: "100.1", Fields: []provider.ListFieldValue{{ColumnID: "Col1", Text: "Before"}}}
+		api := &fakeListsAPI{item: item}
+		handler := NewListsHandler(api, userIdentity)
+		prepared, err := handler.DeleteItem(context.Background(), toolRequest(map[string]any{"action": "prepare", "list_id": "F1", "item_id": "Rec1"}))
+		require.NoError(t, err)
+		token := prepared.StructuredContent.(ToolResult[ListItemDeleteData]).Data.ApprovalToken
+		api.item.Fields[0].Text = "Changed"
+		conflict, err := served(handler.DeleteItem(context.Background(), toolRequest(map[string]any{"action": "execute", "approval_token": token, "list_id": "F1", "item_id": "Rec1"})))
+		require.NoError(t, err)
+		assert.True(t, conflict.IsError)
+		assert.Contains(t, ResultText(conflict), "does not match")
+		assert.Zero(t, api.deleteCalls)
 
-	prepared, _ := handler.DeleteItem(context.Background(), toolRequest(map[string]any{"action": "prepare", "list_id": "F1", "item_id": "Rec1"}))
-	token := prepared.StructuredContent.(ToolResult[ListItemDeleteData]).Data.ApprovalToken
-	api.item.Fields[0].Text = "Changed"
-	conflict, err := served(handler.DeleteItem(context.Background(), toolRequest(map[string]any{"action": "execute", "approval_token": token, "list_id": "F1", "item_id": "Rec1"})))
-	require.NoError(t, err)
-	assert.True(t, conflict.IsError)
-	assert.Contains(t, ResultText(conflict), "does not match")
-	assert.Zero(t, api.deleteCalls)
-
-	api.item = item
-	prepared, _ = handler.DeleteItem(context.Background(), toolRequest(map[string]any{"action": "prepare", "list_id": "F1", "item_id": "Rec1"}))
-	token = prepared.StructuredContent.(ToolResult[ListItemDeleteData]).Data.ApprovalToken
-	clock = now.Add(6 * time.Minute)
-	expired, err := served(handler.DeleteItem(context.Background(), toolRequest(map[string]any{"action": "execute", "approval_token": token, "list_id": "F1", "item_id": "Rec1"})))
-	require.NoError(t, err)
-	assert.True(t, expired.IsError)
-	assert.Zero(t, api.deleteCalls)
+		api.item.Fields[0].Text = "Before"
+		prepared, err = handler.DeleteItem(context.Background(), toolRequest(map[string]any{"action": "prepare", "list_id": "F1", "item_id": "Rec1"}))
+		require.NoError(t, err)
+		token = prepared.StructuredContent.(ToolResult[ListItemDeleteData]).Data.ApprovalToken
+		time.Sleep(approval.TTL)
+		expired, err := served(handler.DeleteItem(context.Background(), toolRequest(map[string]any{"action": "execute", "approval_token": token, "list_id": "F1", "item_id": "Rec1"})))
+		require.NoError(t, err)
+		assert.True(t, expired.IsError)
+		assert.Contains(t, ResultText(expired), "expired")
+		assert.Zero(t, api.deleteCalls)
+	})
 }
 
 func TestUnitListsDeleteDoesNotRetryMutation(t *testing.T) {
@@ -121,8 +119,9 @@ func TestUnitListsDeleteDoesNotRetryMutation(t *testing.T) {
 		item:      provider.ListItem{ID: "Rec1", ListID: "F1", UpdatedTimestamp: "100.1", Fields: []provider.ListFieldValue{}},
 		deleteErr: &slack.RateLimitedError{RetryAfter: 5 * time.Second},
 	}
-	handler := newTestListsHandler(api)
-	prepared, _ := handler.DeleteItem(context.Background(), toolRequest(map[string]any{"action": "prepare", "list_id": "F1", "item_id": "Rec1"}))
+	handler := NewListsHandler(api, userIdentity)
+	prepared, err := handler.DeleteItem(context.Background(), toolRequest(map[string]any{"action": "prepare", "list_id": "F1", "item_id": "Rec1"}))
+	require.NoError(t, err)
 	token := prepared.StructuredContent.(ToolResult[ListItemDeleteData]).Data.ApprovalToken
 
 	result, err := served(handler.DeleteItem(context.Background(), toolRequest(map[string]any{"action": "execute", "approval_token": token, "list_id": "F1", "item_id": "Rec1"})))
@@ -133,7 +132,7 @@ func TestUnitListsDeleteDoesNotRetryMutation(t *testing.T) {
 }
 
 func TestUnitListsHandlerRejectsInvalidArgumentsBeforeAPI(t *testing.T) {
-	handler := newTestListsHandler(&fakeListsAPI{})
+	handler := NewListsHandler(&fakeListsAPI{}, userIdentity)
 	result, err := served(handler.CreateList(context.Background(), toolRequest(map[string]any{"name": "", "schema": "bad"})))
 	require.NoError(t, err)
 	assert.True(t, result.IsError)

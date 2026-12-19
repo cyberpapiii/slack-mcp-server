@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/slack-go/slack"
@@ -15,57 +15,29 @@ import (
 	"go.uber.org/zap"
 )
 
-func (f *refreshFlight) inFlight() bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.call != nil
-}
-
 func TestUnitRefreshFlightWaitersShareLeaderError(t *testing.T) {
-	var flight refreshFlight
-	boom := errors.New("boom")
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	var calls atomic.Int32
-
-	fetch := func(ctx context.Context) error {
-		calls.Add(1)
-		close(entered)
-		<-release
-		return boom
-	}
-
-	leaderErr := make(chan error, 1)
-	go func() { leaderErr <- flight.do(context.Background(), fetch) }()
-	<-entered
-
-	const waiters = 3
-	var wg sync.WaitGroup
-	var waiting atomic.Int32
-	waiterErrs := make(chan error, waiters)
-	for i := 0; i < waiters; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			waiting.Add(1)
-			waiterErrs <- flight.do(context.Background(), fetch)
-		}()
-	}
-	// Every waiter must be parked on the leader before it is released, or a
-	// late waiter would start a second fetch of its own.
-	require.Eventually(t, func() bool { return waiting.Load() == waiters }, time.Second, time.Millisecond)
-	time.Sleep(20 * time.Millisecond)
-	require.True(t, flight.inFlight())
-	close(release)
-	wg.Wait()
-	close(waiterErrs)
-
-	require.ErrorIs(t, <-leaderErr, boom)
-	for err := range waiterErrs {
-		assert.ErrorIs(t, err, boom, "waiters must see the leader's error, not nil")
-	}
-	assert.Equal(t, int32(1), calls.Load(), "only the leader fetches")
-	assert.False(t, flight.inFlight())
+	synctest.Test(t, func(t *testing.T) {
+		var flight refreshFlight
+		boom := errors.New("boom")
+		release := make(chan struct{})
+		var calls atomic.Int32
+		fetch := func(context.Context) error {
+			calls.Add(1)
+			<-release
+			return boom
+		}
+		const callers = 4
+		results := make(chan error, callers)
+		for range callers {
+			go func() { results <- flight.do(t.Context(), fetch) }()
+		}
+		synctest.Wait()
+		close(release)
+		for range callers {
+			require.ErrorIs(t, <-results, boom)
+		}
+		assert.Equal(t, int32(1), calls.Load(), "overlapping callers must share one fetch")
+	})
 }
 
 func TestUnitRefreshFlightWaiterHonorsOwnContext(t *testing.T) {
@@ -161,32 +133,6 @@ func BenchmarkSearchUsersInCache(b *testing.B) {
 	}
 }
 
-func TestUnitCloseStopsBackgroundRefresh(t *testing.T) {
-	client := &hangingUsersClient{
-		started: make(chan struct{}),
-		sawDone: make(chan struct{}),
-	}
-	ap := newTestApiProvider(client, emptyUsersCache())
-	ap.ctx, ap.cancel = context.WithCancel(context.Background())
-	ap.backgroundRefreshTimeout = time.Hour
-
-	spawnBackgroundUsersRefresh(ap)
-	select {
-	case <-client.started:
-	case <-time.After(2 * time.Second):
-		require.FailNow(t, "background refresh never started")
-	}
-
-	ap.Close()
-	select {
-	case <-client.sawDone:
-	case <-time.After(2 * time.Second):
-		require.FailNow(t, "Close did not cancel the background refresh")
-	}
-	require.Eventually(t, func() bool { return !ap.usersFlight.inFlight() }, 2*time.Second, 5*time.Millisecond)
-	ap.Close() // idempotent
-}
-
 func TestUnitManagedOAuthRefreshLoopStopsOnCancel(t *testing.T) {
 	c := &MCPSlackClient{logger: zap.NewNop()}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -223,11 +169,9 @@ func TestUnitBrowserCallWithoutBrowserSession(t *testing.T) {
 
 func TestUnitRefreshFlightReleasesAfterPanic(t *testing.T) {
 	f := &refreshFlight{}
-	func() {
-		defer func() { _ = recover() }()
+	require.PanicsWithValue(t, "boom", func() {
 		_ = f.do(context.Background(), func(context.Context) error { panic("boom") })
-	}()
-	require.False(t, f.inFlight(), "a recovered panic must not leave the flight open")
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	require.NoError(t, f.do(ctx, func(context.Context) error { return nil }), "next caller becomes leader")

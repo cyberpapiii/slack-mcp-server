@@ -43,6 +43,18 @@ func TestPostForm(t *testing.T) {
 		assert.Empty(t, got.Header.Get("Authorization"))
 	})
 
+	t.Run("form reuse follows token rotation", func(t *testing.T) {
+		form := url.Values{"a": {"1"}}
+		for _, token := range []string{"first", "second"} {
+			_, err := Post(t.Context(), client, Request{URL: "https://x.slack.com/api/a.b", Token: token, Form: form})
+			require.NoError(t, err)
+			parsed, err := url.ParseQuery(gotBody)
+			require.NoError(t, err)
+			assert.Equal(t, token, parsed.Get("token"))
+		}
+		assert.NotContains(t, form, "token")
+	})
+
 	t.Run("a form token wins", func(t *testing.T) {
 		_, err := Post(context.Background(), client, Request{URL: "https://x.slack.com/api/a.b", Token: "xoxc-1", Form: url.Values{"token": {"mine"}}})
 		require.NoError(t, err)

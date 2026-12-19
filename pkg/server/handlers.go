@@ -3,13 +3,14 @@ package server
 import (
 	"github.com/korotovsky/slack-mcp-server/pkg/handler"
 	"github.com/korotovsky/slack-mcp-server/pkg/provider"
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
 	"go.uber.org/zap"
 )
 
 type handlerSet struct {
-	tools         []handler.ToolDef
-	conversations *handler.ConversationsHandler
-	channels      *handler.ChannelsHandler
+	tools     []handler.ToolDef
+	resources []server.ServerResource
 }
 
 // slackSource is the provider as the handlers see it: cache lookups and
@@ -29,12 +30,27 @@ var (
 	_ handler.ActivityAPI      = slackSource{}
 )
 
-func buildHandlers(api *provider.ApiProvider, logger *zap.Logger, availability handler.Availability, settings handler.Settings) handlerSet {
+func buildHandlers(ws string, api *provider.ApiProvider, logger *zap.Logger, availability handler.Availability, settings handler.Settings) handlerSet {
 	source := slackSource{ApiProvider: api, WebClient: api.WebAPI(), SlackAPI: api.Slack()}
 	messages := handler.NewMessagePipeline(source, availability, logger)
 	conversations := handler.NewConversationsHandler(source, messages, logger, settings, availability)
 	channels := handler.NewChannelsHandler(source, logger)
-	set := handlerSet{conversations: conversations, channels: channels}
+	var set handlerSet
+	set.resources = []server.ServerResource{
+		{Resource: mcp.NewResource(
+			"slack://"+ws+"/channels",
+			"Directory of Slack channels",
+			mcp.WithResourceDescription("CSV directory of Slack channels."),
+			mcp.WithMIMEType("text/csv"),
+		), Handler: channels.ChannelsResource},
+		{Resource: mcp.NewResource(
+			"slack://"+ws+"/users",
+			"Directory of Slack users",
+			mcp.WithResourceDescription("CSV directory of Slack users."),
+			mcp.WithMIMEType("text/csv"),
+		), Handler: conversations.UsersResource},
+	}
+
 	for _, tools := range [][]handler.ToolDef{
 		conversations.Tools(),
 		channels.Tools(),

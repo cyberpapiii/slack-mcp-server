@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -12,67 +14,42 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 )
 
-func TestUnitConstantTimeEqualAPIKey(t *testing.T) {
-	assert.True(t, constantTimeEqualAPIKey("secret", "secret"))
-	assert.False(t, constantTimeEqualAPIKey("secret", "secre"))
-	assert.False(t, constantTimeEqualAPIKey("short", "longer-key"))
-	assert.False(t, constantTimeEqualAPIKey("", "x"))
-}
-
-func TestUnitValidateToken(t *testing.T) {
-	logger := zap.NewNop()
-
-	t.Run("empty key without opt-out fails closed", func(t *testing.T) {
-		t.Setenv("SLACK_MCP_API_KEY", "")
-		t.Setenv("SLACK_MCP_SSE_API_KEY", "")
-		t.Setenv("SLACK_MCP_ALLOW_UNAUTHENTICATED", "")
-
-		ok, err := accessFromEnv().validateToken(context.Background(), logger)
-		assert.False(t, ok)
-		require.Error(t, err)
-		assert.Equal(t, "unauthorized", err.Error())
-	})
-
-	t.Run("empty key with opt-out passes", func(t *testing.T) {
-		t.Setenv("SLACK_MCP_API_KEY", "")
-		t.Setenv("SLACK_MCP_SSE_API_KEY", "")
-		t.Setenv("SLACK_MCP_ALLOW_UNAUTHENTICATED", "true")
-
-		ok, err := accessFromEnv().validateToken(context.Background(), logger)
-		assert.True(t, ok)
-		require.NoError(t, err)
-	})
-
-	t.Run("matching bearer token passes", func(t *testing.T) {
-		t.Setenv("SLACK_MCP_API_KEY", "my-secret")
-		t.Setenv("SLACK_MCP_ALLOW_UNAUTHENTICATED", "")
-
-		ctx := withToken("Bearer my-secret")
-		ok, err := accessFromEnv().validateToken(ctx, logger)
-		assert.True(t, ok)
-		require.NoError(t, err)
-	})
-
-	t.Run("wrong token returns opaque unauthorized", func(t *testing.T) {
-		t.Setenv("SLACK_MCP_API_KEY", "my-secret")
-		t.Setenv("SLACK_MCP_ALLOW_UNAUTHENTICATED", "")
-
-		ctx := withToken("Bearer wrong")
-		ok, err := accessFromEnv().validateToken(ctx, logger)
-		assert.False(t, ok)
-		require.Error(t, err)
-		assert.Equal(t, "unauthorized", err.Error())
-	})
-
-	t.Run("missing token returns opaque unauthorized", func(t *testing.T) {
-		t.Setenv("SLACK_MCP_API_KEY", "my-secret")
-		t.Setenv("SLACK_MCP_ALLOW_UNAUTHENTICATED", "")
-
-		ok, err := accessFromEnv().validateToken(context.Background(), logger)
-		assert.False(t, ok)
-		require.Error(t, err)
-		assert.Equal(t, "unauthorized", err.Error())
-	})
+func TestUnitToolAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name, transport, key, legacy, optOut, header string
+		allow                                        bool
+	}{
+		{"fails closed", "http", "", "", "", "", false},
+		{"explicit opt out", "http", "", "", "true", "", true},
+		{"missing token", "http", "secret", "", "", "", false},
+		{"bearer", "http", "secret", "", "", "Bearer secret", true},
+		{"raw key", "http", "secret", "", "", "secret", true},
+		{"short token", "sse", "secret", "", "", "Bearer secre", false},
+		{"long token", "sse", "secret", "", "", "Bearer secrets", false},
+		{"wrong token", "sse", "secret", "", "", "Bearer secred", false},
+		{"key overrides opt out", "sse", "secret", "", "true", "", false},
+		{"fallback", "sse", "", "old", "", "Bearer old", true},
+		{"primary wins", "sse", "secret", "old", "", "Bearer old", false},
+		{"stdio", "stdio", "secret", "", "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SLACK_MCP_API_KEY", tc.key)
+			t.Setenv("SLACK_MCP_SSE_API_KEY", tc.legacy)
+			t.Setenv("SLACK_MCP_ALLOW_UNAUTHENTICATED", tc.optOut)
+			called := false
+			guarded := BuildMiddleware(tc.transport, zap.NewNop())(func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				called = true
+				return nil, nil
+			})
+			_, err := guarded(withToken(tc.header), mcp.CallToolRequest{})
+			assert.Equal(t, tc.allow, called)
+			if tc.allow {
+				require.NoError(t, err)
+			} else {
+				require.EqualError(t, err, "unauthorized")
+			}
+		})
+	}
 }
 
 func TestUnitFailedAuthLogsOnce(t *testing.T) {
@@ -97,13 +74,15 @@ func TestUnitFailedAuthLogsOnce(t *testing.T) {
 			errs++
 		}
 	}
-	assert.Equal(t, 1, warns, "one warn naming the reason: %v", logs.All())
+	require.Equal(t, 1, warns, "one warn naming the reason: %v", logs.All())
 	assert.Equal(t, 0, errs, "a client's bad token is not a server error")
 	assert.Equal(t, "Invalid auth token provided", logs.FilterLevelExact(zapcore.WarnLevel).All()[0].Message, "the deprecated-key warning stays at startup, not per request")
 }
 
 func withToken(header string) context.Context {
-	return context.WithValue(context.Background(), authKey{}, header)
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.Header.Set("Authorization", header)
+	return AuthFromRequest(req.Context(), req)
 }
 
 // The key is read when the middleware is built, not on every request.

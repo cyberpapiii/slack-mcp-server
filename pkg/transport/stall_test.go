@@ -4,9 +4,9 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -15,85 +15,84 @@ import (
 
 const testStall = 150 * time.Millisecond
 
-func stallClient() *http.Client {
-	return &http.Client{Transport: stallTransport{next: http.DefaultTransport, stall: testStall}}
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func stallClient(next roundTripFunc) *http.Client {
+	return &http.Client{Transport: stallTransport{next: next, stall: testStall}}
 }
 
-func TestStallTransportFailsAHungCallAsATimeout(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-time.After(5 * time.Second):
-		}
-	}))
-	defer server.Close()
-
-	_, err := stallClient().Get(server.URL)
-	var netErr net.Error
-	require.ErrorAs(t, err, &netErr)
-	assert.True(t, netErr.Timeout())
+func TestStallTimeout(t *testing.T) {
+	for _, phase := range []string{"headers", "body"} {
+		t.Run(phase, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := stallClient(func(req *http.Request) (*http.Response, error) {
+					ctx := req.Context()
+					if phase == "headers" {
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+					reader, writer := io.Pipe()
+					go func() {
+						<-ctx.Done()
+						writer.CloseWithError(ctx.Err())
+					}()
+					return &http.Response{StatusCode: 200, Body: reader}, nil
+				})
+				start := time.Now()
+				resp, err := client.Get("https://example.invalid")
+				if phase == "body" {
+					require.NoError(t, err)
+					defer resp.Body.Close()
+					_, err = io.ReadAll(resp.Body)
+				}
+				var netErr net.Error
+				require.ErrorAs(t, err, &netErr)
+				assert.True(t, netErr.Timeout())
+				assert.ErrorContains(t, err, testStall.String())
+				assert.Equal(t, testStall, time.Since(start))
+			})
+		})
+	}
 }
 
-// A transfer that keeps moving may take longer than the stall timeout.
-func TestStallTransportLetsASteadyTransferOutlastTheTimeout(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		flusher := w.(http.Flusher)
-		for range 6 {
-			_, _ = w.Write([]byte("chunk"))
-			flusher.Flush()
-			time.Sleep(testStall / 2)
-		}
-	}))
-	defer server.Close()
-
-	resp, err := stallClient().Get(server.URL)
-	require.NoError(t, err)
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, resp.Body.Close())
-	require.NoError(t, err)
-	assert.Equal(t, strings.Repeat("chunk", 6), string(body))
-}
-
-func TestStallTransportFailsABodyThatStops(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("start"))
-		w.(http.Flusher).Flush()
-		select {
-		case <-r.Context().Done():
-		case <-time.After(5 * time.Second):
-		}
-	}))
-	defer server.Close()
-
-	resp, err := stallClient().Get(server.URL)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	_, err = io.ReadAll(resp.Body)
-	var netErr net.Error
-	require.ErrorAs(t, err, &netErr)
-	assert.True(t, netErr.Timeout())
-}
-
-// An upload counts as progress while its body is being sent.
-func TestStallTransportLetsASlowUploadThrough(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n, _ := io.Copy(io.Discard, r.Body)
-		_, _ = w.Write([]byte(strings.Repeat("x", int(n))))
-	}))
-	defer server.Close()
-
+func slowBody() io.ReadCloser {
 	reader, writer := io.Pipe()
 	go func() {
+		defer writer.Close()
 		for range 6 {
-			_, _ = writer.Write([]byte("part"))
 			time.Sleep(testStall / 2)
+			if _, err := io.WriteString(writer, "part"); err != nil {
+				return
+			}
 		}
-		_ = writer.Close()
 	}()
-	resp, err := stallClient().Post(server.URL, "application/octet-stream", reader)
-	require.NoError(t, err)
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, resp.Body.Close())
-	require.NoError(t, err)
-	assert.Len(t, body, 24)
+	return reader
+}
+
+func TestProgressInEitherDirectionExtendsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := stallClient(func(req *http.Request) (*http.Response, error) {
+			defer req.Body.Close()
+			data, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			assert.Equal(t, strings.Repeat("part", 6), string(data))
+			if req.Context().Err() != nil {
+				return nil, req.Context().Err()
+			}
+			reader := slowBody()
+			go func() {
+				<-req.Context().Done()
+				reader.Close()
+			}()
+			return &http.Response{StatusCode: 200, Body: reader}, nil
+		})
+		resp, err := client.Post("https://example.invalid", "application/octet-stream", slowBody())
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		assert.Equal(t, strings.Repeat("part", 6), string(data))
+	})
 }

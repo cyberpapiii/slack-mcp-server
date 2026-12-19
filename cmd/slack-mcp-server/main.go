@@ -5,27 +5,21 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
-	"github.com/korotovsky/slack-mcp-server/pkg/envutil"
 	"github.com/korotovsky/slack-mcp-server/pkg/handler"
+	"github.com/korotovsky/slack-mcp-server/pkg/oauthcred"
 	"github.com/korotovsky/slack-mcp-server/pkg/provider"
 	"github.com/korotovsky/slack-mcp-server/pkg/server"
 	"github.com/korotovsky/slack-mcp-server/pkg/server/auth"
-	"github.com/mattn/go-isatty"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 )
 
 const (
 	transportList  = auth.TransportStdio + ", " + auth.TransportSSE + ", " + auth.TransportHTTP
 	transportUsage = "Transport type (" + transportList + ")"
 )
-
-var defaultSseHost = "127.0.0.1"
-var defaultSsePort = 13080
 
 func main() {
 	var transport string
@@ -37,7 +31,7 @@ func main() {
 	flag.StringVar(&transport, "transport", auth.TransportStdio, transportUsage)
 	flag.StringVar(&enabledToolsFlag, "e", "", "Comma-separated list of enabled tools (overrides tool preset)")
 	flag.StringVar(&enabledToolsFlag, "enabled-tools", "", "Comma-separated list of enabled tools (overrides tool preset)")
-	flag.StringVar(&toolPreset, "tool-preset", "", "Tool preset: "+capability.DefaultPreset+" (default, every tool) or "+capability.PresetDailyPower)
+	flag.StringVar(&toolPreset, "tool-preset", "", "Tool preset: "+capability.PresetHelp())
 	flag.BoolVar(&noCache, "no-cache", false, "Skip user/channel cache loading on startup for faster initialization. Lookups by #channel-name or @username will not work; use channel/user IDs instead.")
 	flag.BoolVar(&checkKeychain, "check-keychain", false, "Read the Keychain items named by SLACK_MCP_OAUTH_KEYCHAIN_ACCOUNT and SLACK_MCP_BROWSER_KEYCHAIN_ACCOUNT, then exit. make deploy-local uses it to collect the macOS access approval before Plug starts the binary.")
 	flag.Parse()
@@ -72,7 +66,7 @@ func main() {
 		fatal(logger, "Failed to initialize Slack provider", err)
 	}
 	defer p.Close()
-	s := server.NewMCPServer(p, transport, logger, enabledTools, settings, server.WithLogParams(server.LogParamsFromEnv(os.Getenv)))
+	s := server.NewMCPServer(p, transport, logger, enabledTools, settings, server.LogParamsFromEnv(os.Getenv))
 	logStartupAuthStatus(p, logger)
 	warnMissingOAuthScopes(p, enabledTools, logger)
 
@@ -146,7 +140,7 @@ func warnMissingOAuthScopes(p *provider.ApiProvider, enabled []string, logger *z
 	if !ok {
 		return
 	}
-	if missing := missingOAuthScopes(granted, servedTools(p, enabled)); len(missing) > 0 {
+	if missing := missingOAuthScopes(p, enabled, granted); len(missing) > 0 {
 		logger.Warn("The stored OAuth login lacks scopes enabled tools need; run slack-mcp-auth login --replace with the same SLACK_MCP_ENABLED_TOOLS, then restart",
 			zap.String("context", "console"),
 			zap.Strings("missing_scopes", missing),
@@ -154,25 +148,15 @@ func warnMissingOAuthScopes(p *provider.ApiProvider, enabled []string, logger *z
 	}
 }
 
-// servedTools are the enabled tools the running credentials can serve.
-func servedTools(creds capability.Credentials, enabled []string) []string {
+func missingOAuthScopes(state handler.RuntimeState, enabled, granted []string) []string {
+	availability := handler.NewAvailability(enabled, state)
 	var served []string
 	for _, name := range enabled {
-		if tool, ok := capability.Lookup(name); ok && tool.Requires.Met(creds) {
+		if tool, ok := capability.Lookup(name); ok && availability.Served(tool) {
 			served = append(served, name)
 		}
 	}
-	return served
-}
-
-func missingOAuthScopes(granted, tools []string) []string {
-	var missing []string
-	for _, scope := range capability.OAuthScopesForTools(tools) {
-		if !slices.Contains(granted, scope) {
-			missing = append(missing, scope)
-		}
-	}
-	return missing
+	return oauthcred.MissingScopes(capability.OAuthScopesForTools(served), granted)
 }
 
 // warnRemovedGateVars flags SLACK_MCP_*_TOOL variables left over from the
@@ -196,141 +180,11 @@ func warnRemovedGateVars(logger *zap.Logger) {
 func listenHostPort() (host, port string) {
 	host = os.Getenv("SLACK_MCP_HOST")
 	if host == "" {
-		host = defaultSseHost
+		host = "127.0.0.1"
 	}
 	port = os.Getenv("SLACK_MCP_PORT")
 	if port == "" {
-		port = strconv.Itoa(defaultSsePort)
+		port = "13080"
 	}
 	return host, port
-}
-
-func newLogger(transport string) (*zap.Logger, error) {
-	atomicLevel := zap.NewAtomicLevelAt(zap.InfoLevel)
-	envLevel := os.Getenv("SLACK_MCP_LOG_LEVEL")
-	var levelErr error
-	if envLevel != "" {
-		levelErr = atomicLevel.UnmarshalText([]byte(envLevel))
-	}
-
-	useJSON := shouldUseJSONFormat()
-	useColors := shouldUseColors() && !useJSON
-
-	outputPath := "stdout"
-	if transport == auth.TransportStdio {
-		outputPath = "stderr"
-	}
-	errorPath := "stderr"
-	logFile, err := logFilePath()
-	if err != nil {
-		return nil, err
-	}
-	if logFile != "" {
-		outputPath, errorPath = logFile, logFile
-	}
-
-	var config zap.Config
-
-	if useJSON {
-		config = zap.Config{
-			Level:            atomicLevel,
-			Development:      false,
-			Encoding:         "json",
-			OutputPaths:      []string{outputPath},
-			ErrorOutputPaths: []string{errorPath},
-			EncoderConfig: zapcore.EncoderConfig{
-				TimeKey:       "timestamp",
-				LevelKey:      "level",
-				NameKey:       "logger",
-				MessageKey:    "message",
-				StacktraceKey: "stacktrace",
-				EncodeLevel:   zapcore.LowercaseLevelEncoder,
-				EncodeTime:    zapcore.RFC3339TimeEncoder,
-				EncodeCaller:  zapcore.ShortCallerEncoder,
-			},
-		}
-	} else {
-		config = zap.Config{
-			Level:            atomicLevel,
-			Development:      true,
-			Encoding:         "console",
-			OutputPaths:      []string{outputPath},
-			ErrorOutputPaths: []string{errorPath},
-			EncoderConfig: zapcore.EncoderConfig{
-				TimeKey:          "timestamp",
-				LevelKey:         "level",
-				NameKey:          "logger",
-				MessageKey:       "msg",
-				StacktraceKey:    "stacktrace",
-				EncodeLevel:      getConsoleLevelEncoder(useColors),
-				EncodeTime:       zapcore.ISO8601TimeEncoder,
-				EncodeCaller:     zapcore.ShortCallerEncoder,
-				ConsoleSeparator: " | ",
-			},
-		}
-	}
-
-	logger, err := config.Build(zap.AddCaller())
-	if err != nil {
-		return nil, err
-	}
-
-	logger = logger.With(zap.String("app", "slack-mcp-server"))
-	// Plug discards stderr, so the bad value is reported where the rest of
-	// the log goes.
-	if levelErr != nil {
-		logger.Warn("SLACK_MCP_LOG_LEVEL is not a log level; using info", zap.String("value", envLevel), zap.Error(levelErr))
-	}
-
-	return logger, nil
-}
-
-func shouldUseJSONFormat() bool {
-	if format := os.Getenv("SLACK_MCP_LOG_FORMAT"); format != "" {
-		return strings.ToLower(format) == "json"
-	}
-
-	if env := os.Getenv("ENVIRONMENT"); env != "" {
-		switch strings.ToLower(env) {
-		case "production", "prod", "staging":
-			return true
-		case "development", "dev", "local":
-			return false
-		}
-	}
-
-	if os.Getenv("KUBERNETES_SERVICE_HOST") != "" ||
-		os.Getenv("DOCKER_CONTAINER") != "" ||
-		os.Getenv("container") != "" {
-		return true
-	}
-
-	if !isatty.IsTerminal(os.Stdout.Fd()) {
-		return true
-	}
-
-	return false
-}
-
-func shouldUseColors() bool {
-	if colorEnv := os.Getenv("SLACK_MCP_LOG_COLOR"); colorEnv != "" {
-		return envutil.IsTruthy(colorEnv)
-	}
-
-	if os.Getenv("NO_COLOR") != "" {
-		return false
-	}
-
-	if os.Getenv("FORCE_COLOR") != "" {
-		return true
-	}
-
-	return isatty.IsTerminal(os.Stdout.Fd())
-}
-
-func getConsoleLevelEncoder(useColors bool) zapcore.LevelEncoder {
-	if useColors {
-		return zapcore.CapitalColorLevelEncoder
-	}
-	return zapcore.CapitalLevelEncoder
 }

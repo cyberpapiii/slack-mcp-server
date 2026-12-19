@@ -42,8 +42,9 @@ func (h *AuthStatusHandler) Handler(_ context.Context, request mcp.CallToolReque
 	degradedReason := h.source.BrowserDegradedReason()
 	mode := h.source.Mode()
 
-	availability := make(map[string]string, len(capability.Tools))
-	for _, tool := range capability.Tools {
+	tools := capability.Tools()
+	availability := make(map[string]string, len(tools))
+	for _, tool := range tools {
 		availability[tool.Name] = h.availability.State(tool)
 	}
 

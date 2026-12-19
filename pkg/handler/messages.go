@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -166,7 +167,9 @@ func searchMatchMessage(m slack.SearchMessage) slack.Message {
 	msg.Text = m.Text
 	msg.Permalink = m.Permalink
 	msg.Attachments = m.Attachments
-	msg.ThreadTimestamp, _ = extractThreadTS(m.Permalink)
+	if link, err := url.Parse(m.Permalink); err == nil {
+		msg.ThreadTimestamp = link.Query().Get("thread_ts")
+	}
 	return msg
 }
 

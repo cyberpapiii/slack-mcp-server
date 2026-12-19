@@ -2,6 +2,7 @@ package approval
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -54,16 +55,17 @@ func TestStoreRejectsTamperingAndCrossIdentityReplay(t *testing.T) {
 }
 
 func TestStoreRejectsExpiryAndRestart(t *testing.T) {
-	start := time.Date(2026, 8, 9, 12, 0, 0, 0, time.UTC)
-	now := start
-	store := NewStoreWithClock(func() time.Time { return now })
-	token, expiresAt, err := store.Prepare(testBinding(t))
-	require.NoError(t, err)
-	assert.Equal(t, start.Add(TTL), expiresAt)
-	now = start.Add(TTL)
-	assert.ErrorIs(t, store.Consume(token, testBinding(t)), ErrExpired)
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now().UTC()
+		store := NewStore()
+		token, expiresAt, err := store.Prepare(testBinding(t))
+		require.NoError(t, err)
+		assert.Equal(t, start.Add(TTL), expiresAt)
+		time.Sleep(TTL)
+		assert.ErrorIs(t, store.Consume(token, testBinding(t)), ErrExpired)
 
-	assert.ErrorIs(t, NewStore().Consume(token, testBinding(t)), ErrInvalid)
+		assert.ErrorIs(t, NewStore().Consume(token, testBinding(t)), ErrInvalid)
+	})
 }
 
 func TestNewBindingNeedsAnActorAndTool(t *testing.T) {

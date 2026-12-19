@@ -17,6 +17,16 @@ import (
 	"go.uber.org/zap"
 )
 
+const maxFileSizeBytes = 5 << 20
+
+type filesListParams struct {
+	channel string
+	user    string
+	types   string
+	limit   int
+	page    int
+}
+
 func (ch *ConversationsHandler) FilesGetHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 
 	fileID := request.GetString("file_id", "")

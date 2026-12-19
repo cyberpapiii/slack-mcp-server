@@ -23,7 +23,6 @@ func newTestKeychainStore(t *testing.T) (*KeychainStore, *keychaintest.Fake) {
 
 func TestUnitKeychainStoreRedactsKeychainErrors(t *testing.T) {
 	store, keychain := newTestKeychainStore(t)
-	keychain.ReadErr = errors.New("sentinel-secret")
 	keychain.WriteErr = errors.New("sentinel-secret")
 	keychain.DeleteErr = errors.New("sentinel-secret")
 	record := Record{Version: RecordVersion, AccessToken: "sentinel-secret"}
@@ -31,6 +30,7 @@ func TestUnitKeychainStoreRedactsKeychainErrors(t *testing.T) {
 	err := store.SaveIfGeneration(context.Background(), 0, record)
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "sentinel-secret")
+	keychain.ReadErr = errors.New("sentinel-secret")
 	_, err = store.Load(context.Background())
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "sentinel-secret")
@@ -42,21 +42,11 @@ func TestUnitKeychainStoreRedactsKeychainErrors(t *testing.T) {
 func TestUnitOAuthFileLockHonorsCancellation(t *testing.T) {
 	lockPath := t.TempDir() + "/oauth.lock"
 	lock := fileLock(lockPath)
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	go func() {
-		_ = lock(context.Background(), func() error {
-			close(entered)
-			<-release
-			return nil
-		})
-	}()
-	<-entered
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer cancel()
-	err := lock(ctx, func() error { return errors.New("must not run") })
-	close(release)
+	err := lock(t.Context(), func() error {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+		defer cancel()
+		return lock(ctx, func() error { return errors.New("must not run") })
+	})
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
 

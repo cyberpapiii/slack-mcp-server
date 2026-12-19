@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -62,12 +63,11 @@ func Post(ctx context.Context, client Doer, req Request) ([]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if limited := RateLimited(resp); limited != nil {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, MaxResponseBytes))
-		return nil, limited
-	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, MaxResponseBytes))
+		if limited := RateLimited(resp); limited != nil {
+			return nil, limited
+		}
 		return nil, slack.StatusCodeError{Code: resp.StatusCode, Status: resp.Status}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
@@ -88,10 +88,12 @@ func newRequest(ctx context.Context, req Request) (*http.Request, error) {
 		body, contentType = bytes.NewReader(req.JSON), "application/json"
 	default:
 		form := req.Form
-		if form == nil {
-			form = url.Values{}
-		}
 		if req.Token != "" && !req.Bearer && form["token"] == nil {
+			// Reusing a form across token rotation must not pin its first credential.
+			form = maps.Clone(form)
+			if form == nil {
+				form = url.Values{}
+			}
 			form.Set("token", req.Token)
 		}
 		body, contentType = strings.NewReader(form.Encode()), "application/x-www-form-urlencoded"

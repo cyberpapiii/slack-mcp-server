@@ -26,17 +26,13 @@ import (
 const accountUsage = "macOS Keychain account; defaults to $" + oauthcred.EnvKeychainAccount + ", else " + defaultAccount + ", which only this tool falls back to: the server uses the account $" + oauthcred.EnvKeychainAccount + " names"
 
 const (
-	presetUsage       = "request the scopes of this tool preset when no enabled-tools list is given: " + capability.DefaultPreset + " (default, every tool) or " + capability.PresetDailyPower + "; defaults to $" + capability.EnvToolPreset
-	enabledToolsUsage = "request the scopes these comma-separated tools need, as the server's SLACK_MCP_ENABLED_TOOLS serves them; defaults to $" + capability.EnvEnabledTools + " unless --preset is given"
-)
-
-const (
 	defaultAccount     = "slack-mcp-local"
-	defaultRedirectURI = "http://127.0.0.1:19453/oauth/callback"
-	loginTimeout       = 10 * time.Minute
+	callbackAddr       = "127.0.0.1:19453"
+	callbackPath       = "/oauth/callback"
+	defaultRedirectURI = "http://" + callbackAddr + callbackPath
 )
 
-var openURL = func(target string) error {
+func openURL(target string) error {
 	switch runtime.GOOS {
 	case "darwin":
 		return exec.Command("open", target).Start()
@@ -51,7 +47,6 @@ type loginOptions struct {
 	clientID     string
 	clientSecret string
 	account      string
-	redirectURI  string
 	teamID       string
 	userID       string
 	tools        toolSelection
@@ -115,13 +110,13 @@ func runLogin(args []string) error {
 	if err != nil {
 		return err
 	}
-	authorization, err := oauthcred.NewPKCE(options.redirectURI)
+	authorization, err := oauthcred.NewPKCE(defaultRedirectURI)
 	if err != nil {
 		return err
 	}
-	listener, err := listenForCallback(options.redirectURI)
+	listener, err := net.Listen("tcp", callbackAddr)
 	if err != nil {
-		return err
+		return fmt.Errorf("listen for OAuth callback on %s: %w", callbackAddr, err)
 	}
 	defer listener.Close()
 
@@ -156,7 +151,7 @@ func runLogin(args []string) error {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), loginTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), oauthcred.LoginTimeout)
 	defer cancel()
 	select {
 	case result := <-callback:
@@ -167,7 +162,7 @@ func runLogin(args []string) error {
 		}
 		record, err := oauthcred.ExchangeCode(
 			ctx, httpClient, options.clientID, options.clientSecret, result.code,
-			result.state, options.redirectURI, authorization, time.Now().UTC(),
+			result.state, defaultRedirectURI, authorization, time.Now().UTC(),
 		)
 		if err == nil {
 			err = saveAuthorizedCredential(ctx, httpClient, options, scopes, record)
@@ -181,7 +176,7 @@ func runLogin(args []string) error {
 	case err := <-serveErrors:
 		return fmt.Errorf("OAuth callback server: %w", err)
 	case <-ctx.Done():
-		return errors.New("Slack authorization timed out after 10 minutes")
+		return fmt.Errorf("Slack authorization timed out after %g minutes", oauthcred.LoginTimeout.Minutes())
 	}
 }
 
@@ -190,8 +185,7 @@ func parseLoginOptions(args []string) (loginOptions, error) {
 	options := loginOptions{}
 	flags.StringVar(&options.clientID, "client-id", os.Getenv(oauthcred.EnvClientID), "Slack app client ID")
 	options.clientSecret = os.Getenv(oauthcred.EnvClientSecret)
-	flags.StringVar(&options.account, "account", envOrDefault(oauthcred.EnvKeychainAccount, defaultAccount), accountUsage)
-	options.redirectURI = defaultRedirectURI
+	account := accountFlag(flags)
 	flags.StringVar(&options.teamID, "team", os.Getenv("SLACK_MCP_OAUTH_TEAM_ID"), "expected Slack team ID")
 	flags.StringVar(&options.userID, "user", os.Getenv("SLACK_MCP_OAUTH_USER_ID"), "expected Slack user ID")
 	options.tools.register(flags)
@@ -200,6 +194,7 @@ func parseLoginOptions(args []string) (loginOptions, error) {
 	if err := flags.Parse(args); err != nil {
 		return loginOptions{}, err
 	}
+	options.account = *account
 	return options, nil
 }
 
@@ -212,6 +207,8 @@ type toolSelection struct {
 }
 
 func (t *toolSelection) register(flags *flag.FlagSet) {
+	presetUsage := "request the scopes of this tool preset when no enabled-tools list is given: " + capability.PresetHelp() + "; defaults to $" + capability.EnvToolPreset
+	const enabledToolsUsage = "request the scopes these comma-separated tools need, as the server's SLACK_MCP_ENABLED_TOOLS serves them; defaults to $" + capability.EnvEnabledTools + " unless --preset is given"
 	flags.StringVar(&t.enabledTools, "enabled-tools", "", enabledToolsUsage)
 	flags.StringVar(&t.preset, "preset", "", presetUsage)
 }
@@ -246,22 +243,10 @@ func buildAuthorizationURL(clientID, teamID string, scopes []string, authorizati
 	return target.String(), nil
 }
 
-func listenForCallback(redirectURI string) (net.Listener, error) {
-	parsed, err := url.Parse(redirectURI)
-	if err != nil {
-		return nil, err
-	}
-	listener, err := net.Listen("tcp", parsed.Host)
-	if err != nil {
-		return nil, fmt.Errorf("listen for OAuth callback on %s: %w", parsed.Host, err)
-	}
-	return listener, nil
-}
-
 func callbackServer(results chan<- callbackResult, expectedState string) *http.Server {
 	mux := http.NewServeMux()
 	var accepted atomic.Bool
-	mux.HandleFunc("/oauth/callback", func(response http.ResponseWriter, request *http.Request) {
+	mux.HandleFunc(callbackPath, func(response http.ResponseWriter, request *http.Request) {
 		response.Header().Set("Cache-Control", "no-store")
 		if request.Method != http.MethodGet {
 			http.Error(response, "Method not allowed.", http.StatusMethodNotAllowed)
@@ -292,7 +277,7 @@ func callbackServer(results chan<- callbackResult, expectedState string) *http.S
 			}
 		case <-request.Context().Done():
 			return
-		case <-time.After(loginTimeout):
+		case <-time.After(oauthcred.LoginTimeout):
 			http.Error(response, "Slack MCP login timed out. Return to Terminal.", http.StatusGatewayTimeout)
 			return
 		}
@@ -336,7 +321,7 @@ func saveAuthorizedCredential(ctx context.Context, httpClient *http.Client, opti
 
 func runStatus(args []string) error {
 	flags := flag.NewFlagSet("status", flag.ContinueOnError)
-	account := flags.String("account", envOrDefault(oauthcred.EnvKeychainAccount, defaultAccount), accountUsage)
+	account := accountFlag(flags)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -366,7 +351,7 @@ func runStatus(args []string) error {
 
 func runLogout(args []string) error {
 	flags := flag.NewFlagSet("logout", flag.ContinueOnError)
-	account := flags.String("account", envOrDefault(oauthcred.EnvKeychainAccount, defaultAccount), accountUsage)
+	account := accountFlag(flags)
 	yes := flags.Bool("yes", false, "delete credential without another prompt")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -415,9 +400,10 @@ func runManifest(args []string) error {
 	return nil
 }
 
-func envOrDefault(key, fallback string) string {
-	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
-		return value
+func accountFlag(flags *flag.FlagSet) *string {
+	account := strings.TrimSpace(os.Getenv(oauthcred.EnvKeychainAccount))
+	if account == "" {
+		account = defaultAccount
 	}
-	return fallback
+	return flags.String("account", account, accountUsage)
 }

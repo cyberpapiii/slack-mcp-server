@@ -15,10 +15,10 @@ const stallTimeout = 30 * time.Second
 
 // stallError is the net.Error a stalled call fails with, so callers classify
 // it as a timeout rather than a cancellation.
-type stallError struct{}
+type stallError time.Duration
 
-func (stallError) Error() string {
-	return "Slack call stalled: no progress for " + stallTimeout.String()
+func (e stallError) Error() string {
+	return "Slack call stalled: no progress for " + time.Duration(e).String()
 }
 func (stallError) Timeout() bool   { return true }
 func (stallError) Temporary() bool { return true }
@@ -30,25 +30,26 @@ type stallTransport struct {
 
 func (t stallTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx, cancel := context.WithCancel(req.Context())
-	watch := &stallWatch{cancel: cancel}
+	watch := &stallWatch{cancel: cancel, stall: t.stall}
 	watch.timer = time.AfterFunc(t.stall, watch.fire)
 	req = req.WithContext(ctx)
 	if req.Body != nil && req.Body != http.NoBody {
-		req.Body = &progressBody{ReadCloser: req.Body, watch: watch, stall: t.stall}
+		req.Body = &progressBody{ReadCloser: req.Body, watch: watch}
 	}
 	resp, err := t.next.RoundTrip(req)
 	if err != nil {
 		watch.stop()
 		if watch.stalled.Load() {
-			return nil, stallError{}
+			return nil, stallError(t.stall)
 		}
 		return nil, err
 	}
-	resp.Body = &progressBody{ReadCloser: resp.Body, watch: watch, stall: t.stall, closes: true}
+	resp.Body = &progressBody{ReadCloser: resp.Body, watch: watch, closes: true}
 	return resp, nil
 }
 
 type stallWatch struct {
+	stall   time.Duration
 	timer   *time.Timer
 	cancel  context.CancelFunc
 	stalled atomic.Bool
@@ -64,24 +65,22 @@ func (w *stallWatch) stop() {
 	w.cancel()
 }
 
-// progressBody restarts the stall timer when a read starts and when it
-// returns bytes. The response body's
-// Close ends the call.
+// The upload can finish before the response starts. Only closing the
+// response ends the watch shared by both bodies.
 type progressBody struct {
 	io.ReadCloser
 	watch  *stallWatch
-	stall  time.Duration
 	closes bool
 }
 
 func (b *progressBody) Read(p []byte) (int, error) {
-	b.watch.timer.Reset(b.stall)
+	b.watch.timer.Reset(b.watch.stall)
 	n, err := b.ReadCloser.Read(p)
 	if n > 0 {
-		b.watch.timer.Reset(b.stall)
+		b.watch.timer.Reset(b.watch.stall)
 	}
 	if err != nil && err != io.EOF && b.watch.stalled.Load() {
-		return n, stallError{}
+		return n, stallError(b.watch.stall)
 	}
 	return n, err
 }

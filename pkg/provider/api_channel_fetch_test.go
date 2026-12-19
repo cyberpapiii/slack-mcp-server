@@ -69,7 +69,7 @@ func TestUnitChannelFetchPartialResult(t *testing.T) {
 			// immediately and the subtest does not sleep.
 			{err: errors.New("boom")},
 		}}
-		ap := newTestApiProvider(client, emptyUsersCache())
+		ap := newRevalidateProvider(t, client)
 
 		chans, err := ap.getChannelsMultiType(context.Background(), AllChanTypes)
 
@@ -96,15 +96,11 @@ func TestUnitChannelFetchPartialResult(t *testing.T) {
 			{channels: []slack.Channel{testChannel("C001", "general")}, cursor: "cur1"},
 			{err: errors.New("boom")},
 		}}
-		ap := newTestApiProvider(client, emptyUsersCache())
+		ap := newRevalidateProvider(t, client)
 		ap.channelsSnapshot.Store(good)
 
-		_, err := ap.fetchChannels(context.Background())
-		require.Error(t, err)
-
 		ap.channelsReady.Store(true)
-		client.calls = 0
-		err = ap.fetchAndStoreChannels(context.Background())
+		err := ap.ForceRefreshChannels(t.Context())
 		require.ErrorContains(t, err, "boom", "a stale cache stays in service, but the refresh failure is not hidden")
 
 		// The regression: the truncated one-channel result must not have
@@ -117,21 +113,29 @@ func TestUnitChannelFetchPartialResult(t *testing.T) {
 		assert.Equal(t, "C002", snapshot.ChannelsInv["#random"])
 	})
 
+	t.Run("empty refresh keeps the last good snapshot", func(t *testing.T) {
+		client := &fakeChannelsClient{pages: []channelsPage{
+			{channels: []slack.Channel{testChannel("C001", "general")}}, {},
+		}}
+		ap := newRevalidateProvider(t, client)
+		require.NoError(t, ap.ForceRefreshChannels(t.Context()))
+		require.NoError(t, ap.ForceRefreshChannels(t.Context()))
+		assert.Equal(t, "#general", ap.currentChannels().Channels["C001"].Name)
+		assert.Equal(t, "C001", ap.currentChannels().ChannelsInv["#general"])
+	})
+
 	t.Run("complete fetch replaces the snapshot", func(t *testing.T) {
 		client := &fakeChannelsClient{pages: []channelsPage{
 			{channels: []slack.Channel{testChannel("C001", "general")}, cursor: "cur1"},
 			{channels: []slack.Channel{testChannel("C002", "random")}, cursor: ""},
 		}}
-		ap := newTestApiProvider(client, emptyUsersCache())
+		ap := newRevalidateProvider(t, client)
 		ap.channelsSnapshot.Store(&ChannelsCache{
 			Channels:    map[string]Channel{"COLD": {ID: "COLD", Name: "#stale"}},
 			ChannelsInv: map[string]string{"#stale": "COLD"},
 		})
 
-		chans, err := ap.fetchChannels(context.Background())
-
-		require.NoError(t, err)
-		require.Len(t, chans, 2)
+		require.NoError(t, ap.ForceRefreshChannels(t.Context()))
 		assert.Equal(t, 2, client.calls)
 
 		snapshot := ap.currentChannels()

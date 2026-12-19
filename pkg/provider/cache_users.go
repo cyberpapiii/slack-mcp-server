@@ -46,22 +46,15 @@ func newUsersCache(users []slack.User) *UsersCache {
 	return snapshot
 }
 
-// RefreshUsers loads the users cache file, or fetches the users when the file
-// is missing or unreadable. An expired file is served while a background
-// fetch replaces it.
-func (ap *ApiProvider) RefreshUsers(ctx context.Context) error {
-	ap.usersMu.Lock()
-	if cached, expired, ok := loadCacheFile[slack.User](ap.usersCachePath, ap.cacheTTL, ap.logger); ok {
+func (ap *ApiProvider) usersCacheSpec() cacheSpec {
+	return cacheFor(ap, "users", ap.usersCachePath, &ap.usersMu, &ap.usersFlight, func(cached []slack.User) {
 		ap.usersSnapshot.Store(newUsersCache(cached))
 		ap.usersReady.Store(true)
-		ap.usersMu.Unlock()
-		if expired {
-			ap.spawnBackgroundRefresh(&ap.usersFlight, "users", ap.fetchAndStoreUsers)
-		}
-		return nil
-	}
-	ap.usersMu.Unlock()
-	return ap.usersFlight.do(ctx, ap.fetchAndStoreUsers)
+	}, ap.fetchAndStoreUsers)
+}
+
+func (ap *ApiProvider) RefreshUsers(ctx context.Context) error {
+	return ap.usersCacheSpec().load(ctx)
 }
 
 // PatchUser merges one users.info result into the in-memory snapshot (no disk write).

@@ -14,22 +14,13 @@ const BINARY_MAP = {
 };
 
 function resolveBinaryPath() {
-    // If DXT installation then we fix empty variables, it's a DXT bug.
+    // DXT leaves unset user configuration as literal placeholders.
     if (process.env.SLACK_MCP_DXT) {
-        if (process.env.SLACK_MCP_XOXC_TOKEN === '${user_config.xoxc_token}') {
-            process.env.SLACK_MCP_XOXC_TOKEN = '';
-        }
-        if (process.env.SLACK_MCP_XOXD_TOKEN === '${user_config.xoxd_token}') {
-            process.env.SLACK_MCP_XOXD_TOKEN = '';
-        }
-        if (process.env.SLACK_MCP_XOXP_TOKEN === '${user_config.xoxp_token}') {
-            process.env.SLACK_MCP_XOXP_TOKEN = '';
-        }
-        if (process.env.SLACK_MCP_XOXB_TOKEN === '${user_config.xoxb_token}') {
-            process.env.SLACK_MCP_XOXB_TOKEN = '';
-        }
-        if (process.env.SLACK_MCP_ADD_MESSAGE_TOOL === '${user_config.add_message_tool}') {
-            process.env.SLACK_MCP_ADD_MESSAGE_TOOL = '';
+        for (const field of ['XOXC_TOKEN', 'XOXD_TOKEN', 'XOXP_TOKEN', 'XOXB_TOKEN', 'ADD_MESSAGE_TOOL']) {
+            const key = 'SLACK_MCP_' + field;
+            if (process.env[key] === '${user_config.' + field.toLowerCase() + '}') {
+                process.env[key] = '';
+            }
         }
     }
 

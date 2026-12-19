@@ -14,6 +14,7 @@ func TestUnitNewLoggerWritesToLogFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "logs", "server.log")
 	t.Setenv("SLACK_MCP_LOG_FILE", path)
 	t.Setenv("SLACK_MCP_LOG_FORMAT", "json")
+	t.Setenv("SLACK_MCP_LOG_LEVEL", "info")
 
 	logger, err := newLogger("stdio")
 	require.NoError(t, err)
@@ -23,7 +24,7 @@ func TestUnitNewLoggerWritesToLogFile(t *testing.T) {
 
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Contains(t, string(got), "hello from the test")
+	assert.Contains(t, string(got), `"message":"hello from the test"`)
 	assert.Contains(t, string(got), "a warning")
 
 	info, err := os.Stat(path)
@@ -80,4 +81,19 @@ func TestUnitPrepareLogFileKeepsSmallFile(t *testing.T) {
 	assert.Equal(t, "keep", string(got))
 	_, err = os.Stat(path + ".1")
 	assert.True(t, os.IsNotExist(err))
+}
+
+func TestUnitConsoleLogFormat(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.log")
+	t.Setenv("SLACK_MCP_LOG_FILE", path)
+	t.Setenv("SLACK_MCP_LOG_FORMAT", "console")
+	t.Setenv("SLACK_MCP_LOG_COLOR", "false")
+	t.Setenv("SLACK_MCP_LOG_LEVEL", "info")
+	logger, err := newLogger("stdio")
+	require.NoError(t, err)
+	logger.Info("test message")
+	require.NoError(t, logger.Sync())
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(got), " | INFO | test message")
 }

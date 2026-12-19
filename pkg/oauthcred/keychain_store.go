@@ -106,15 +106,11 @@ func fileLock(path string) func(context.Context, func() error) error {
 				defer unlockFile(file)
 				return fn()
 			}
+			// Blocking flock is interruptible only by signals.
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			default:
-			}
-			// Blocking flock is interruptible only by signals. Retry nonblocking
-			// through context-aware scheduler instead.
-			if err := waitLockRetry(ctx); err != nil {
-				return err
+			case <-time.After(25 * time.Millisecond):
 			}
 		}
 	}
@@ -132,15 +128,4 @@ func WithLock(ctx context.Context, fn func() error) error {
 		return fmt.Errorf("locate OAuth lock: %w", err)
 	}
 	return fileLock(filepath.Join(dir, "oauth-refresh.lock"))(ctx, fn)
-}
-
-var waitLockRetry = func(ctx context.Context) error {
-	timer := time.NewTimer(25 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
 }

@@ -10,6 +10,27 @@ import (
 	"go.uber.org/zap"
 )
 
+type User struct {
+	UserID   string `json:"userID"`
+	UserName string `json:"userName"`
+	RealName string `json:"realName"`
+}
+
+type UserSearchResult struct {
+	UserID      string `csv:"UserID"`
+	UserName    string `csv:"UserName"`
+	RealName    string `csv:"RealName"`
+	DisplayName string `csv:"DisplayName"`
+	Email       string `csv:"Email"`
+	Title       string `csv:"Title"`
+	DMChannelID string `csv:"DMChannelID"`
+}
+
+type usersSearchParams struct {
+	query string
+	limit int
+}
+
 // users_search limit bounds.
 const (
 	defaultUsersSearchLimit = 10

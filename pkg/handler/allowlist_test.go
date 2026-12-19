@@ -35,7 +35,7 @@ var allowlistedToolArgs = map[string]map[string]any{
 // outside the list before touching Slack. A new allowlisted tool fails here
 // until it is added to allowlistedToolArgs, and then until its handler checks.
 func TestUnitEveryAllowlistedToolRefusesADeniedChannel(t *testing.T) {
-	for _, spec := range capability.Tools {
+	for _, spec := range capability.Tools() {
 		if spec.ChannelAllowlist == "" {
 			continue
 		}

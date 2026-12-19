@@ -2,6 +2,7 @@ package keychain
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -11,26 +12,32 @@ import (
 )
 
 func TestUnitWarnWhileWaitingLogsAStalledKeychainRead(t *testing.T) {
-	core, logs := observer.New(zapcore.WarnLevel)
+	synctest.Test(t, func(t *testing.T) {
+		core, logs := observer.New(zapcore.WarnLevel)
 
-	stop := WarnWhileWaiting(zap.New(core), 5*time.Millisecond, "oauth")
-	time.Sleep(100 * time.Millisecond)
-	stop()
+		stop := WarnWhileWaiting(zap.New(core), 5*time.Millisecond, "oauth")
+		time.Sleep(time.Second)
+		synctest.Wait()
+		stop()
 
-	entries := logs.All()
-	if assert.Len(t, entries, 1) {
-		assert.Contains(t, entries[0].Message, "Keychain")
-		assert.Contains(t, entries[0].Message, "Always Allow")
-		assert.Equal(t, "oauth", entries[0].ContextMap()["credential"])
-	}
+		entries := logs.All()
+		if assert.Len(t, entries, 1) {
+			assert.Contains(t, entries[0].Message, "Keychain")
+			assert.Contains(t, entries[0].Message, "Always Allow")
+			assert.Equal(t, "oauth", entries[0].ContextMap()["credential"])
+		}
+	})
 }
 
 func TestUnitWarnWhileWaitingStaysQuietForAFastRead(t *testing.T) {
-	core, logs := observer.New(zapcore.DebugLevel)
+	synctest.Test(t, func(t *testing.T) {
+		core, logs := observer.New(zapcore.DebugLevel)
 
-	stop := WarnWhileWaiting(zap.New(core), 50*time.Millisecond, "oauth")
-	stop()
-	time.Sleep(100 * time.Millisecond)
+		stop := WarnWhileWaiting(zap.New(core), 50*time.Millisecond, "oauth")
+		stop()
+		time.Sleep(time.Second)
+		synctest.Wait()
 
-	assert.Zero(t, logs.Len())
+		assert.Zero(t, logs.Len())
+	})
 }

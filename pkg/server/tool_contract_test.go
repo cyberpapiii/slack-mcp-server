@@ -25,7 +25,7 @@ func newDemoServer(t *testing.T, enabled []string) *MCPServer {
 	require.NoError(t, err)
 	require.Equal(t, provider.ModeDemo, api.Mode())
 	t.Cleanup(api.Close)
-	srv := NewMCPServer(api, "stdio", zap.NewNop(), enabled, handler.Settings{})
+	srv := NewMCPServer(api, "stdio", zap.NewNop(), enabled, handler.Settings{}, false)
 	api.SkipCache()
 	return srv
 }
@@ -68,7 +68,7 @@ func TestOnlyEnabledToolsRegister(t *testing.T) {
 func TestCacheReadyToolsWaitForWarmup(t *testing.T) {
 	srv := newDemoServer(t, capability.Names())
 	before := registeredTools(srv)
-	for _, spec := range capability.Tools {
+	for _, spec := range capability.Tools() {
 		_, present := before[spec.Name]
 		assert.Equal(t, !spec.CacheReady, present, "%s registered before warm-up", spec.Name)
 	}
@@ -76,7 +76,7 @@ func TestCacheReadyToolsWaitForWarmup(t *testing.T) {
 
 	srv.RegisterCacheDependentTools()
 	srv.RegisterCacheDependentTools()
-	assert.Len(t, registeredTools(srv), len(capability.Tools))
+	assert.Len(t, registeredTools(srv), len(capability.Names()))
 	assert.Len(t, srv.server.ListResources(), 2)
 }
 
@@ -84,7 +84,7 @@ func TestToolsCarryTableHints(t *testing.T) {
 	srv := newDemoServer(t, capability.Names())
 	srv.RegisterCacheDependentTools()
 	tools := registeredTools(srv)
-	for _, spec := range capability.Tools {
+	for _, spec := range capability.Tools() {
 		t.Run(spec.Name, func(t *testing.T) {
 			tool := tools[spec.Name]
 			require.NotNil(t, tool.Annotations.ReadOnlyHint)
@@ -108,19 +108,22 @@ func TestToolsCarryTableHints(t *testing.T) {
 // token it passes to execute.
 func TestApprovalToolsAdvertiseTheirToken(t *testing.T) {
 	srv := newDemoServer(t, capability.Names())
-	advertised := 0
-	for name, tool := range registeredTools(srv) {
-		if tool.OutputSchema.Type == "" || name == capability.SlackAuthStatus {
+	srv.RegisterCacheDependentTools()
+	tools := registeredTools(srv)
+	for _, name := range []string{capability.ChannelsArchive, capability.DraftsDelete, capability.ListsItemDelete, capability.MessagesDelete, capability.ScheduledMessageCancel} {
+		assert.Contains(t, tools[name].InputSchema.Properties, "approval_token", name)
+	}
+	for name, tool := range tools {
+		if _, gated := tool.InputSchema.Properties["approval_token"]; !gated {
 			continue
 		}
-		advertised++
+		assert.Contains(t, tool.InputSchema.Required, "action", name)
 		data, ok := tool.OutputSchema.Properties["data"].(map[string]any)
 		require.True(t, ok, "%s data schema", name)
 		props, ok := data["properties"].(map[string]any)
 		require.True(t, ok, "%s data properties", name)
 		assert.Contains(t, props, "approval_token", "%s prepare must return data.approval_token", name)
 	}
-	assert.Equal(t, 5, advertised)
 }
 
 func TestListsWriteToolsDeclareObjectArrayContracts(t *testing.T) {
