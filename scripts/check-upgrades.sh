@@ -47,9 +47,9 @@ print("Direct patch upgrades:", len(requests))
 PYTHON
 go mod tidy
 go mod verify
-make lint
-make test
-make test-protocol BASELINE="$work/baseline"
+make NPM_VERSION=isolated lint
+make NPM_VERSION=isolated test
+make NPM_VERSION=isolated test-protocol BASELINE="$work/baseline"
 if cmp -s go.mod "$work/go.mod" && cmp -s go.sum "$work/go.sum"; then
   echo "No patch changes."
 else

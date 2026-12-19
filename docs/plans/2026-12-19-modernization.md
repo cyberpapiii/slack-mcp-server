@@ -60,3 +60,17 @@ one OAuth and cache writer across generations, exercise a reverse handoff
 with new and existing clients, and verify approval and event delivery across
 the switch. Keep the incumbent if any prerequisite fails. Normal rollback
 before activation requires no service action.
+
+## December 19 follow-up
+
+The signed server and helper from ad6c391 were installed. The Slack upstream
+subsequently negotiated 2026-07-28 under Plug's auto policy. The earlier
+promotion boundary describes the original rehearsal. It does not establish
+the version selected by a later runtime. Verify it with `plug servers`.
+
+`make check-upgrades` builds a baseline from committed HEAD, checks stable
+direct module patch releases in a temporary copy, verifies modules, runs lint
+and race tests, then compares the candidate's tool contracts against that
+baseline. Pseudo-versions, replacements and prereleases are excluded. Review
+the printed diff before applying it. No installation or credentials are
+required. The protocol check also enforces catalog byte budgets per profile.
