@@ -221,3 +221,7 @@ test-protocol: ## Independent demo clients, temporary home and loopback only
 	@set -eu; d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; \
 	$(GO) build -o "$$d/candidate" ./cmd/slack-mcp-server; \
 	python3 scripts/protocol-check.py "$$d/candidate" $(BASELINE)
+
+.PHONY: check-upgrades
+check-upgrades: ## Rehearse Go patch releases in a temporary copy of HEAD
+	bash scripts/check-upgrades.sh

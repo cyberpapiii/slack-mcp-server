@@ -91,7 +91,12 @@ def catalog(binary, version, preset='legacy-full'):
             assert not status.get('isError')
             assert 'error' in stdio(p, request('ping', {'_meta': {
                 **META, 'io.modelcontextprotocol/protocolVersion': '2099-01-01'}}))
-        print(version, preset, len(tools), len(json.dumps(tools, separators=(',', ':')).encode()))
+        size = len(json.dumps(tools, separators=(',', ':')).encode())
+        print(version, preset, len(tools), size)
+        # Leave headroom for small wording changes. Review material context growth.
+        budgets = {'legacy-full': 86000, 'daily-power': 19000, 'research': 17000,
+                   'triage': 13500, 'workspace': 9000, 'communication': 14500}
+        assert size <= budgets[preset], (preset, size, budgets[preset])
         by_name = {t['name']: t for t in tools}
         assert len(by_name) == len(tools)
         return by_name
@@ -149,6 +154,8 @@ def main(binary, baseline=None):
                 schema = item['inputSchema']
                 new = tools[name]['inputSchema']
                 assert schema.get('required') == new.get('required'), name
+                if item.get('outputSchema'):
+                    assert item['outputSchema'] == tools[name].get('outputSchema'), name
                 assert item.get('annotations') == tools[name].get('annotations'), name
                 for key, spec in schema.get('properties', {}).items():
                     changed = new['properties'][key]
