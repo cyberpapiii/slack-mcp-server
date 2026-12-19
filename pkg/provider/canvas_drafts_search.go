@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/url"
@@ -345,6 +346,11 @@ type SemanticSearchPage struct {
 	NextCursor string               `json:"next_cursor,omitempty"`
 }
 
+type semanticQuery struct {
+	form       string
+	credential [32]byte
+}
+
 // SearchSemantic calls assistant.search.context, which slack-go does not wrap.
 func (c *WebClient) SearchSemantic(ctx context.Context, params SemanticSearchRequest) (SemanticSearchPage, error) {
 	page, err := c.searchSemantic(ctx, params)
@@ -374,7 +380,16 @@ func (c *WebClient) searchSemantic(ctx context.Context, params SemanticSearchReq
 	if params.Limit > 0 {
 		form.Set("limit", strconv.Itoa(params.Limit))
 	}
-	body, err := c.post(ctx, slackhttp.Request{
+	// The hand-built API reads the token separately from the client swap.
+	token := c.token()
+	key := semanticQuery{form.Encode(), sha256.Sum256([]byte(token))}
+	return c.client.semantic.do(ctx, c, "assistant.search.context", key, func(ctx context.Context, _ *slack.Client) (SemanticSearchPage, error) {
+		return c.semanticPage(ctx, form, token)
+	})
+}
+
+func (c *WebClient) semanticPage(ctx context.Context, form url.Values, token string) (SemanticSearchPage, error) {
+	body, err := slackhttp.Post(ctx, c.client.httpClient, slackhttp.Request{Token: token,
 		URL:  c.client.apiBase() + "assistant.search.context",
 		Form: form,
 	})

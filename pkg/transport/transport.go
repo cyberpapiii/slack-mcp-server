@@ -47,7 +47,7 @@ func (t *userAgentTransport) RoundTrip(req *http.Request) (*http.Response, error
 		clonedReq.AddCookie(cookie)
 	}
 
-	t.logger.Debug("Making request", zap.String("url", clonedReq.URL.String()))
+	t.logger.Debug("Making request", zap.String("method", clonedReq.Method))
 
 	resp, err := t.roundTripper.RoundTrip(clonedReq)
 	if err != nil {

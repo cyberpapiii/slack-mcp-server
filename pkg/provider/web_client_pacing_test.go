@@ -80,7 +80,7 @@ func TestUnitPacedReadsWaitOnTheirMethodsBucket(t *testing.T) {
 		},
 	} {
 		t.Run(method, func(t *testing.T) {
-			client, count := rateLimitedClient(t, limiter.Pacing{method: rate.NewLimiter(0, 0)})
+			client, count := rateLimitedClient(t, limiter.Pacing{method: limiter.NewLane(rate.NewLimiter(0, 0))})
 			err := call(&WebClient{client: client}, client)
 			require.ErrorContains(t, err, "rate limiter")
 			assert.Zero(t, count.Load(), "the call waits before reaching Slack")
@@ -93,10 +93,9 @@ func TestUnitPacedReadsWaitOnTheirMethodsBucket(t *testing.T) {
 // renamed key cannot silently leave a read unpaced.
 func TestUnitSlackPacingCoversEveryPacedRead(t *testing.T) {
 	pacing := limiter.SlackPacing()
-	for _, method := range []string{"conversations.list", "conversations.replies", "search.messages"} {
+	for _, method := range []string{"conversations.list", "conversations.replies", "conversations.history", "search.messages", "assistant.search.context"} {
 		assert.NotNil(t, pacing[method], method)
 	}
-	assert.Nil(t, pacing["conversations.history"], "history is retried, not paced")
 }
 
 // The Enterprise merge walks every conversations.list page in one call; each
@@ -114,7 +113,7 @@ func TestUnitEnterpriseMergePacesEveryPage(t *testing.T) {
 	t.Cleanup(server.Close)
 	client := &MCPSlackClient{
 		slackClient: slack.New("xoxc-test", slack.OptionAPIURL(server.URL+"/")),
-		pacing:      limiter.Pacing{"conversations.list": rate.NewLimiter(0, 1)},
+		pacing:      limiter.Pacing{"conversations.list": limiter.NewLane(rate.NewLimiter(0, 1))},
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)

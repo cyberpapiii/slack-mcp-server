@@ -57,7 +57,11 @@ type MCPSlackClient struct {
 	isEnterprise bool
 	// pacing is limiter.SlackPacing() once connected; nil (no pacing) in
 	// tests that build a client by hand.
-	pacing limiter.Pacing
+	pacing   limiter.Pacing
+	history  readGroup[slack.GetConversationHistoryParameters, *slack.GetConversationHistoryResponse]
+	replies  readGroup[slack.GetConversationRepliesParameters, repliesPage]
+	keyword  readGroup[keywordQuery, *slack.SearchMessages]
+	semantic readGroup[semanticQuery, SemanticSearchPage]
 
 	browserState    atomic.Int32
 	browserReason   atomic.Value

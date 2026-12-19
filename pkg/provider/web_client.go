@@ -5,7 +5,6 @@ import (
 	"context"
 	"io"
 
-	"github.com/korotovsky/slack-mcp-server/pkg/limiter"
 	"github.com/korotovsky/slack-mcp-server/pkg/slackhttp"
 	"github.com/slack-go/slack"
 )
@@ -17,9 +16,9 @@ import (
 // so a caller holding a *slack.Client holds the access token that client was
 // built with, and fails with token_expired once it expires. Every method here
 // resolves the client at call time, so storing a *WebClient for the life of
-// the process is safe. conversations.history, conversations.replies and
-// search.messages retry a 429 under limiter.Retries; the last two also wait
-// on their bucket in limiter.SlackPacing.
+// the process is safe.
+// Identical concurrent history, replies and search reads share one paced
+// request per session and client generation.
 //
 // The hand-built calls slack-go does not wrap (users.profile.set,
 // canvases.getContent, assistant.search.context) live here too, reading the
@@ -45,23 +44,25 @@ func (c *WebClient) post(ctx context.Context, req slackhttp.Request) ([]byte, er
 }
 
 func (c *WebClient) GetConversationHistoryContext(ctx context.Context, params *slack.GetConversationHistoryParameters) (*slack.GetConversationHistoryResponse, error) {
-	return limiter.Paced(ctx, c.client.pacing, "conversations.history", nil, func() (*slack.GetConversationHistoryResponse, error) {
-		return c.resolve().GetConversationHistoryContext(ctx, params)
+	input := *params
+	return c.client.history.do(ctx, c, "conversations.history", input, func(ctx context.Context, client *slack.Client) (*slack.GetConversationHistoryResponse, error) {
+		return client.GetConversationHistoryContext(ctx, &input)
 	})
 }
 
 type repliesPage struct {
-	messages []slack.Message
-	hasMore  bool
-	cursor   string
+	Messages []slack.Message
+	HasMore  bool
+	Cursor   string
 }
 
 func (c *WebClient) GetConversationRepliesContext(ctx context.Context, params *slack.GetConversationRepliesParameters) ([]slack.Message, bool, string, error) {
-	page, err := limiter.Paced(ctx, c.client.pacing, "conversations.replies", nil, func() (repliesPage, error) {
-		messages, hasMore, cursor, err := c.resolve().GetConversationRepliesContext(ctx, params)
+	input := *params
+	page, err := c.client.replies.do(ctx, c, "conversations.replies", input, func(ctx context.Context, client *slack.Client) (repliesPage, error) {
+		messages, hasMore, cursor, err := client.GetConversationRepliesContext(ctx, &input)
 		return repliesPage{messages, hasMore, cursor}, err
 	})
-	return page.messages, page.hasMore, page.cursor, err
+	return page.Messages, page.HasMore, page.Cursor, err
 }
 
 func (c *WebClient) GetConversationInfoContext(ctx context.Context, input *slack.GetConversationInfoInput) (*slack.Channel, error) {
@@ -128,17 +129,16 @@ func (c *WebClient) RemovePinContext(ctx context.Context, channelID string, item
 	return c.resolve().RemovePinContext(ctx, channelID, item)
 }
 
-type searchPage struct {
-	messages *slack.SearchMessages
-	files    *slack.SearchFiles
+type keywordQuery struct {
+	query  string
+	params slack.SearchParameters
 }
 
 func (c *WebClient) SearchContext(ctx context.Context, query string, params slack.SearchParameters) (*slack.SearchMessages, *slack.SearchFiles, error) {
-	page, err := limiter.Paced(ctx, c.client.pacing, "search.messages", nil, func() (searchPage, error) {
-		messages, files, err := c.resolve().SearchContext(ctx, query, params)
-		return searchPage{messages, files}, err
+	messages, err := c.client.keyword.do(ctx, c, "search.messages", keywordQuery{query, params}, func(ctx context.Context, client *slack.Client) (*slack.SearchMessages, error) {
+		return client.SearchMessagesContext(ctx, query, params)
 	})
-	return page.messages, page.files, err
+	return messages, nil, err
 }
 
 func (c *WebClient) GetFilesContext(ctx context.Context, params slack.GetFilesParameters) ([]slack.File, *slack.Paging, error) {

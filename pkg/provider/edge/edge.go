@@ -65,7 +65,7 @@ func (cl *Client) postForm(ctx context.Context, method string, form any, v any) 
 
 func (cl *Client) call(ctx context.Context, method string, req slackhttp.Request, v any) error {
 	req.Header = http.Header{"Accept-Language": {acceptLanguage}}
-	_, err := limiter.Paced(ctx, cl.pacing, method, cl.logger.With(zap.String("url", req.URL)), func() (struct{}, error) {
+	_, err := limiter.Paced(ctx, cl.pacing, method, cl.logger.With(zap.String("method", method)), func() (struct{}, error) {
 		return struct{}{}, slackhttp.Call(ctx, cl.cl, req, v)
 	})
 	return withSlackMessage(err)

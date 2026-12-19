@@ -59,7 +59,7 @@ type searchSortType string
 const sstName searchSortType = "name"
 
 func (cl *Client) searchChannels(ctx context.Context, query string) ([]slack.Channel, error) {
-	lg := cl.logger.With(zap.String("in", "SearchChannels"), zap.String("query", query))
+	lg := cl.logger.With(zap.String("in", "SearchChannels"))
 
 	clientReq, err := uuid.NewRandom()
 	if err != nil {

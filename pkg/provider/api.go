@@ -259,18 +259,18 @@ func newProvider(authProvider slackcreds.Value, creds CredentialConfig, cache ca
 	}
 	ap.api = &ap.client
 
-	teamID := ap.client.authResponse.TeamID
+	scope := cacheScope(ap.client.authResponse.TeamID, ap.client.authResponse.UserID, mode)
 	cacheDir, err := cachedir.Dir()
 	if err != nil {
 		logger.Warn("User cache directory unavailable; caching in the working directory", zap.Error(err))
 	}
 	usersCache := cache.usersPath
 	if usersCache == "" {
-		usersCache = cachePath(cacheDir, teamID, "users_cache.json")
+		usersCache = cachePath(cacheDir, scope, "users_cache.json")
 	}
 	channelsCache := cache.channelsPath
 	if channelsCache == "" {
-		channelsCache = cachePath(cacheDir, teamID, "channels_cache_v2.json")
+		channelsCache = cachePath(cacheDir, scope, "channels_cache_v2.json")
 	}
 
 	ap.ctx, ap.cancel = context.WithCancel(context.Background())

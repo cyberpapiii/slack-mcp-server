@@ -1,8 +1,10 @@
 package provider
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/google/uuid"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -47,6 +49,14 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) (err error) {
 	return nil
 }
 
+func cacheScope(team, user string, mode CredentialMode) string {
+	if team == "" || user == "" {
+		return uuid.NewString()
+	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q/%q/%d", team, user, mode))
+	return fmt.Sprintf("%x", sum[:16])
+}
+
 func cachePath(cacheDir, teamID, filename string) string {
 	if teamID != "" {
 		return filepath.Join(cacheDir, teamID+"_"+filename)
@@ -55,7 +65,7 @@ func cachePath(cacheDir, teamID, filename string) string {
 }
 
 // cacheConfig is the cache environment, read once by New. An empty path means
-// the per-team file in the user cache directory.
+// the per-workspace, user and credential-mode file in the user cache directory.
 type cacheConfig struct {
 	usersPath          string        // SLACK_MCP_USERS_CACHE
 	channelsPath       string        // SLACK_MCP_CHANNELS_CACHE
