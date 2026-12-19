@@ -12,11 +12,7 @@ const PromptAfter = 3 * time.Second
 
 // WarnWhileWaiting logs one warning if stop is not called within after.
 //
-// A Keychain item's partition list pins the exact build (cdhash) that was last
-// allowed, so every rebuild of this unsigned-by-Apple binary makes macOS show
-// an access prompt. SecItemCopyMatching blocks on that prompt with no timeout
-// the context can cancel, and Plug gives up on initialize after 60s without a
-// log line. This warning is that log line.
+// SecItemCopyMatching can block on a prompt past Plug’s initialize timeout.
 func WarnWhileWaiting(logger *zap.Logger, after time.Duration, credential string) (stop func()) {
 	timer := time.AfterFunc(after, func() {
 		logger.Warn("Still waiting on macOS Keychain; macOS is likely showing an access prompt for this rebuilt binary. Click Always Allow on the Mac to continue",

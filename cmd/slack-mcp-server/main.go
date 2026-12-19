@@ -26,7 +26,7 @@ func main() {
 	var enabledToolsFlag string
 	var toolPreset string
 	var noCache bool
-	var checkKeychain bool
+	var checkKeychain, checkKeychainNoUI bool
 	flag.StringVar(&transport, "t", auth.TransportStdio, transportUsage)
 	flag.StringVar(&transport, "transport", auth.TransportStdio, transportUsage)
 	flag.StringVar(&enabledToolsFlag, "e", "", "Comma-separated list of enabled tools (overrides tool preset)")
@@ -34,10 +34,11 @@ func main() {
 	flag.StringVar(&toolPreset, "tool-preset", "", "Tool preset: "+capability.PresetHelp())
 	flag.BoolVar(&noCache, "no-cache", false, "Skip user/channel cache loading on startup for faster initialization. Lookups by #channel-name or @username will not work; use channel/user IDs instead.")
 	flag.BoolVar(&checkKeychain, "check-keychain", false, "Read the Keychain items named by SLACK_MCP_OAUTH_KEYCHAIN_ACCOUNT and SLACK_MCP_BROWSER_KEYCHAIN_ACCOUNT, then exit. make deploy-local uses it to collect the macOS access approval before Plug starts the binary.")
+	flag.BoolVar(&checkKeychainNoUI, "check-keychain-no-ui", false, "Check Keychain access without prompting and exit.")
 	flag.Parse()
 
-	if checkKeychain {
-		os.Exit(runKeychainCheck())
+	if checkKeychain || checkKeychainNoUI {
+		os.Exit(runKeychainCheck(checkKeychainNoUI))
 	}
 
 	logger, err := newLogger(transport)

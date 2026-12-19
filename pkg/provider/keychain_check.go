@@ -13,11 +13,7 @@ import (
 // (oauthcred.EnvKeychainAccount, envBrowserKeychainAccount) and discards the
 // contents. It returns how many items it read.
 //
-// A rebuilt binary has a new cdhash, so macOS asks before letting it read
-// these items. `make deploy-local` runs the staged binary with
-// --check-keychain first, so that prompt is answered before Plug starts the
-// binary under its 60s initialize timeout. The read blocks until someone
-// answers the prompt; ctx cannot interrupt the cgo call.
+// The staged server must read the configured items before replacing the live binary.
 func CheckKeychainAccess(ctx context.Context, creds CredentialConfig) (int, error) {
 	return checkKeychainAccess(ctx, keychain.Platform(), creds)
 }

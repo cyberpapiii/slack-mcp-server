@@ -12,7 +12,10 @@ GIT_VERSION = $(shell git describe --tags --always --dirty)
 BUILD_TIME = $(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
 BINARY_NAME = slack-mcp-server
 AUTH_BINARY_NAME = slack-mcp-auth
-LOCAL_SIGNING_IDENTITY ?= Plug Local Signing
+# Two Developer ID certificates share the same name. Pin the 2031 certificate.
+LOCAL_SIGNING_IDENTITY ?= 24AE916A48F7F01D16A908C5ACF056AB3D2865F0
+LOCAL_SIGNING_TEAM := HJF7LN64XX
+KEYCHAIN_INTERACTIVE ?= 0
 LOCAL_SIGNING_IDENTIFIER ?= com.robdezendorf.slack-mcp.oauth
 LD_FLAGS = -s -w \
 	-X '$(PACKAGE)/pkg/version.CommitHash=$(GIT_COMMIT_HASH)' \
@@ -129,36 +132,35 @@ lint: ## Vet, check formatting and check go.mod tidiness (read-only)
 PLUG_CONFIG ?= $(HOME)/Library/Application Support/plug/config.toml
 DEPLOY_STAGE ?= ./build/deploy-stage
 
-# A rebuilt binary has a new cdhash, so macOS asks before it can read the
-# Keychain items. deploy-local builds and signs into DEPLOY_STAGE, runs that
-# binary with --check-keychain, and waits there for Always Allow with no
-# deadline. Only then does it swap the same file into bin/ (rm then cp: an
-# in-place cp over a signed binary gets it SIGKILLed on exec) and restart
-# Plug, so the live server never blocks on the prompt.
+# Keep the staged executable intact after approval. Overwriting a signed
+# executable in place can leave macOS using its old cached signature.
 .PHONY: deploy-local
-deploy-local: ## Build, collect the Keychain approval, then swap bin/slack-mcp-server and restart Plug's slack server
+deploy-local: ## Sign, verify unattended Keychain access, then restart Plug's Slack server
 	@mkdir -p $(DEPLOY_STAGE)
 	go build $(COMMON_BUILD_ARGS) -o $(DEPLOY_STAGE)/slack-mcp-server ./cmd/slack-mcp-server
 	go build -o $(DEPLOY_STAGE)/slack-mcp-auth ./cmd/slack-mcp-auth
-	@if security find-identity -p codesigning -v | grep -Fq '"$(LOCAL_SIGNING_IDENTITY)"'; then \
-		codesign --force --sign "$(LOCAL_SIGNING_IDENTITY)" --identifier "$(LOCAL_SIGNING_IDENTIFIER)" $(DEPLOY_STAGE)/slack-mcp-server; \
-		codesign --force --sign "$(LOCAL_SIGNING_IDENTITY)" --identifier "$(LOCAL_SIGNING_IDENTIFIER)" $(DEPLOY_STAGE)/slack-mcp-auth; \
-		echo "Signed local binaries with $(LOCAL_SIGNING_IDENTITY)"; \
-	else \
-		echo "WARNING: $(LOCAL_SIGNING_IDENTITY) unavailable; Keychain may prompt after rebuild"; \
-	fi
+	@set -e; \
+	for name in slack-mcp-server slack-mcp-auth; do \
+		file="$(DEPLOY_STAGE)/$$name"; \
+		codesign --force --sign "$(LOCAL_SIGNING_IDENTITY)" --identifier "$(LOCAL_SIGNING_IDENTIFIER)" "$$file"; \
+		codesign --verify --strict -R='identifier "$(LOCAL_SIGNING_IDENTIFIER)" and anchor apple generic and certificate leaf[subject.OU] = "$(LOCAL_SIGNING_TEAM)" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$$file"; \
+	done
+	@test -r "$(PLUG_CONFIG)" || { echo "Cannot read Plug config"; exit 1; }
 	@account() { awk -v key="$$1" '/^\[servers\.slack\.env\]/{f=1;next} /^\[/{f=0} f && $$1==key {v=$$0; sub(/^[^=]*=[ \t]*/,"",v); gsub(/"/,"",v); print v}' "$(PLUG_CONFIG)" 2>/dev/null; }; \
 	OAUTH_ACCOUNT=$$(account SLACK_MCP_OAUTH_KEYCHAIN_ACCOUNT); \
 	BROWSER_ACCOUNT=$$(account SLACK_MCP_BROWSER_KEYCHAIN_ACCOUNT); \
-	if [ -n "$$OAUTH_ACCOUNT$$BROWSER_ACCOUNT" ]; then \
-		echo "Checking Keychain access for the new build. If macOS asks, click Always Allow; this waits as long as it takes."; \
-		env -i HOME="$$HOME" PATH="$$PATH" \
-			SLACK_MCP_OAUTH_KEYCHAIN_ACCOUNT="$$OAUTH_ACCOUNT" \
-			SLACK_MCP_BROWSER_KEYCHAIN_ACCOUNT="$$BROWSER_ACCOUNT" \
-			$(DEPLOY_STAGE)/slack-mcp-server --check-keychain || { \
-			echo "ERROR: the new build cannot read the Keychain; bin/ and Plug are unchanged."; \
-			echo "A denied or closed prompt can also report the item as missing: run make deploy-local again and click Always Allow."; exit 1; }; \
-	fi
+	check() { env -i HOME="$$HOME" PATH="$$PATH" \
+		SLACK_MCP_OAUTH_KEYCHAIN_ACCOUNT="$$OAUTH_ACCOUNT" \
+		SLACK_MCP_BROWSER_KEYCHAIN_ACCOUNT="$$BROWSER_ACCOUNT" \
+		"$(DEPLOY_STAGE)/slack-mcp-server" "$$1"; }; \
+	if [ "$(KEYCHAIN_INTERACTIVE)" = 1 ]; then \
+		echo "If prompted, choose Always Allow for the signed Slack server."; \
+		check --check-keychain || exit 1; \
+	fi; \
+	echo "Checking Keychain access with prompts disabled"; \
+	check --check-keychain-no-ui || { \
+		echo "Unattended Keychain access failed. bin/ and Plug are unchanged."; \
+		echo "For initial approval at the Mac, run make deploy-local KEYCHAIN_INTERACTIVE=1."; exit 1; }
 	@mkdir -p ./bin
 	rm -f ./bin/slack-mcp-server ./bin/slack-mcp-auth
 	cp $(DEPLOY_STAGE)/slack-mcp-server ./bin/slack-mcp-server

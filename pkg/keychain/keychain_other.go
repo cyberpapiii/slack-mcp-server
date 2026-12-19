@@ -26,3 +26,5 @@ func (unavailableKeychain) Write(context.Context, string, string, []byte) error 
 func (unavailableKeychain) Delete(context.Context, string, string) error {
 	return errKeychainUnavailable
 }
+
+func DisableInteraction() error { return errKeychainUnavailable }

@@ -109,6 +109,15 @@ import (
 
 const keychainItemNotFound = C.OSStatus(-25300)
 
+// DisableInteraction is process-wide. Only the one-shot deployment check
+// may use it, before making any Keychain requests.
+func DisableInteraction() error {
+	if C.SecKeychainSetUserInteractionAllowed(0) != 0 {
+		return errors.New("cannot disable Keychain prompts for the deployment check")
+	}
+	return nil
+}
+
 // darwinKeychain talks to the login keychain through Security.framework.
 type darwinKeychain struct{}
 

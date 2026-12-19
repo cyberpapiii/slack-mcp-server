@@ -12,7 +12,7 @@ make test-integration  # needs Slack/ngrok secrets
 make build         # outputs ./build/slack-mcp-server (read-only: no tidy/format)
 make prepare       # go mod tidy + go fmt, the only targets that rewrite files
 make deploy-local  # build bin/slack-mcp-server + bin/slack-mcp-auth, codesign, stop the server so Plug restarts it
-go build -o bin/slack-mcp-server ./cmd/slack-mcp-server  # manual equivalent
+go build -o build/slack-mcp-server ./cmd/slack-mcp-server  # development only, unsigned by Developer ID
 go build -o build/slack-mcp-auth ./cmd/slack-mcp-auth      # OAuth helper: manifest / login / status / logout (docs/01)
 ```
 
@@ -22,11 +22,24 @@ go build -o build/slack-mcp-auth ./cmd/slack-mcp-auth      # OAuth helper: manif
 working tree; `make build` no longer runs `tidy`/`format` either, so it is safe
 mid-review. Run `make prepare` explicitly when you want the tree reformatted.
 
-After changing Go code, run `make deploy-local` (or rebuild `bin/slack-mcp-server` and restart Plug's `slack` server) so Cursor picks up the new binary.
+After changing Go code, run `make deploy-local` so Cursor picks up the new binary.
 
 The target restarts the server by stopping its process and waiting up to 120s for a new PID, because `plug server off` is refused while `[http.slack_events]` depends on the `slack` upstream. Plug reconnects a stopped stdio server by itself (47s measured), so expect tools to be unavailable for up to a minute.
 
-Run the deploy while someone is at the Mac (or screen-sharing into it). The Keychain items' partition list pins the exact build (`cdhash:`) last allowed, and the local signing certificate has no Team ID, so every rebuild makes macOS show an access prompt for the OAuth (and browser) credential. `make deploy-local` collects that approval before it touches anything live: it builds and signs into `build/deploy-stage/`, runs that binary with `--check-keychain` (reads the items named by `SLACK_MCP_OAUTH_KEYCHAIN_ACCOUNT` / `SLACK_MCP_BROWSER_KEYCHAIN_ACCOUNT`, taken from Plug's `[servers.slack.env]`, and exits), and waits there with no deadline for **Always Allow**. Only after the check passes does it `rm` + `cp` the same file into `bin/` and restart Plug, so the live server starts already trusted. If the check fails, `bin/` and Plug are left unchanged. Removing the prompt entirely needs a signing identity with a Team ID; widening the Keychain ACL instead would let other programs read the token. With `SLACK_MCP_LOG_FILE` set, a stalled read in the live server logs `Still waiting on macOS Keychain` after 3s (`keychain.WarnWhileWaiting`, `pkg/keychain/wait.go`).
+Local deploys sign both binaries with the Developer ID Application certificate
+for team `HJF7LN64XX` and identifier `com.robdezendorf.slack-mcp.oauth`.
+The Makefile pins the certificate expiring August 2031 by fingerprint because
+two identities share its name. Keep the team and identifier stable on renewal.
+Use `make deploy-local` for routine updates. It verifies the signatures and runs
+the staged server with `--check-keychain-no-ui` against Plug's configured
+accounts before replacing anything in `bin/`. A failed check leaves Plug running.
+
+For the initial migration or a new Keychain grant, run
+`make deploy-local KEYCHAIN_INTERACTIVE=1` while at the Mac. Confirm the Slack
+server and item in the prompt and choose **Always Allow**. The target repeats
+the read with prompts disabled before installing the same signed file. Never
+widen the item ACL or switch to an unsigned binary to get past this check.
+The server logs a warning after three seconds if a live Keychain read stalls.
 
 ## Runtime layout
 
