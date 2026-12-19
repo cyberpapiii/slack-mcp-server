@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"errors"
+	"github.com/korotovsky/slack-mcp-server/pkg/telemetry"
+	"strings"
 	"time"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
@@ -38,7 +40,14 @@ func buildErrorRecoveryMiddleware(logger *zap.Logger) server.ToolHandlerMiddlewa
 				// A read-only tool cannot have changed Slack state, so its
 				// failures are safe to retry; a write's may not be.
 				meta, _ := capability.Lookup(req.Params.Name)
-				err = handler.TypeError(err, !meta.ReadOnly)
+				mutation := !meta.ReadOnly
+				// Only these handlers validate action before dispatch. An arbitrary
+				// action on another write must never make a retry look safe.
+				switch req.Params.Name {
+				case capability.ChannelsArchive, capability.ScheduledMessageCancel, capability.DraftsDelete, capability.MessagesDelete, capability.ListsItemDelete:
+					mutation = strings.TrimSpace(req.GetString("action", "")) != "prepare"
+				}
+				err = handler.TypeError(err, mutation)
 				// A *handler.ToolError is an expected, typed outcome (bad
 				// arguments, permission, rate limit, cancellation); anything
 				// else is a defect worth a warning. "Request finished" carries
@@ -50,7 +59,7 @@ func buildErrorRecoveryMiddleware(logger *zap.Logger) server.ToolHandlerMiddlewa
 				}
 				level("Tool call returned error, converting to isError tool result",
 					zap.String("tool", req.Params.Name),
-					zap.Error(err),
+					zap.Bool("typed", typed != nil),
 				)
 				return handler.NewTypedErrorResult(err), nil
 			}
@@ -62,10 +71,9 @@ func buildErrorRecoveryMiddleware(logger *zap.Logger) server.ToolHandlerMiddlewa
 func buildLoggerMiddleware(logger *zap.Logger, logParams bool) server.ToolHandlerMiddleware {
 	return func(next server.ToolHandlerFunc) server.ToolHandlerFunc {
 		return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			// "Request finished" is the per-call Info line; the entry line only
-			// earns Info when it carries the opted-in params.
+			ctx, stats := telemetry.Start(ctx)
 			if logParams {
-				logger.Info("Request received", zap.String("tool", req.Params.Name), zap.Any("params", req.Params))
+				logger.Info("Request received", zap.String("tool", req.Params.Name), zap.Int("argument_count", len(req.GetArguments())))
 			} else {
 				logger.Debug("Request received", zap.String("tool", req.Params.Name))
 			}
@@ -73,7 +81,19 @@ func buildLoggerMiddleware(logger *zap.Logger, logParams bool) server.ToolHandle
 			startTime := time.Now()
 			res, err := next(ctx, req)
 
+			size := 0
+			if res != nil {
+				for _, block := range res.Content {
+					switch v := block.(type) {
+					case mcp.TextContent:
+						size += len(v.Text)
+					case mcp.ImageContent:
+						size += len(v.Data)
+					}
+				}
+			}
 			fields := []zap.Field{
+				zap.Int("content_bytes", size), zap.Int64("paced_attempts", stats.Attempts.Load()), zap.Int64("retries", stats.Retries.Load()), zap.Int64("joined", stats.Joined.Load()), zap.Duration("queue_wait", time.Duration(stats.WaitNS.Load())),
 				zap.String("tool", req.Params.Name),
 				zap.Duration("duration", time.Since(startTime)),
 				zap.Bool("is_error", err != nil || (res != nil && res.IsError)),

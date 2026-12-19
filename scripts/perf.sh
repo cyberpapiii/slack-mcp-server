@@ -11,7 +11,7 @@
 #   since, until  YYYY-MM-DD bounds on the log file date, inclusive
 #                 (default: every log file present)
 #
-# Output: per-tool n/p50/p75/p95/max in ms, busiest first; cold-start
+# Output: per-tool n/p50/p75/p95/p99/max in ms, busiest first; cold-start
 # percentiles; failed calls. Compare runs from before and after a deploy by
 # passing the deploy date as `since` or `until`.
 set -euo pipefail
@@ -43,7 +43,7 @@ def q(a, p):
     return a[min(len(a) - 1, int(p * len(a)))]
 
 calls = collections.defaultdict(list)
-starts, failures = [], []
+starts, failures = [], collections.Counter()
 spawned = None
 for line in sys.stdin:
     try:
@@ -55,22 +55,22 @@ for line in sys.stdin:
     if msg == "proxy tool call completed":
         calls[f["tool"]].append(f["duration_ms"])
     elif msg == "upstream tool call failed":
-        failures.append("%s %s %s" % (d["timestamp"][:19], f.get("tool"), f.get("error")))
+        failures[f.get("tool", "unknown")] += 1
     elif msg == "spawning server process":
         spawned = ts(d)
     elif msg.startswith("connected to") and spawned is not None:
         starts.append((ts(d) - spawned).total_seconds() * 1000)
         spawned = None
 
-print("%-34s %6s %6s %6s %6s %7s" % ("tool", "n", "p50", "p75", "p95", "max"))
+print("%-34s %6s %6s %6s %6s %6s %7s" % ("tool", "n", "p50", "p75", "p95", "p99", "max"))
 for tool, ms in sorted(calls.items(), key=lambda kv: -sum(kv[1])):
     ms.sort()
-    print("%-34s %6d %6d %6d %6d %7d" % (tool, len(ms), q(ms, .5), q(ms, .75), q(ms, .95), ms[-1]))
+    print("%-34s %6d %6d %6d %6d %6d %7d" % (tool, len(ms), q(ms, .5), q(ms, .75), q(ms, .95), q(ms,.99), ms[-1]))
 if starts:
     starts.sort()
     print("\ncold start (spawn to connected) n=%d p50=%d p75=%d max=%d ms"
           % (len(starts), q(starts, .5), q(starts, .75), starts[-1]))
-print("\nfailed calls: %d" % len(failures))
-for f in failures[-10:]:
-    print("  " + f)
+print("\nfailed calls: %d" % sum(failures.values()))
+for tool, count in failures.most_common(10):
+    print("  %s %d" % (tool, count))
 '

@@ -111,3 +111,30 @@ SLACK_MCP_ENABLED_TOOLS = "slack_auth_status,conversations_history,conversations
 1. Call **`slack_auth_status`**. It confirms user/channel cache readiness and xoxc/xoxd browser session health.
 2. If caches are not ready, wait for warm-up (up to 3 attempts, 30s apart) or restart Plug.
 3. Unreads, Activity, Saved, and Draft tools require browser session tokens; refresh Slack in the browser and restart Plug if degraded.
+
+## Focused profiles
+
+Pass `--tool-preset triage` (7 tools), `research` (9), `communication` (9) or
+`workspace` (7). These are maximum counts before credential and warm-up
+checks. Communication includes posting, drafting, uploading and reactions.
+The other three profiles expose read-only tools. Profiles restrict discovery
+and invocation of tools. The directory resources are independent. Explicit
+Plug tool lists still take precedence over environment presets.
+
+For keyword search, `compact=true` skips user enrichment and returns message
+keys and previews of up to 160 bytes. Search, history and replies accept
+`max_bytes` of at least 512 for the CSV text alone. If the page is too
+large, it switches to references. If even the keys and receipt exceed the
+budget, increase it or start with a smaller limit. Continue using the cursor.
+To expand, pass `channel_id`, a comma-separated `timestamp` list of up to 20
+MsgID values in that channel, and `detail=full` to `conversations_get_message`.
+Check partial rows. The selected profile must expose that tool.
+
+Use exclusive `since_ts` and/or `before_ts` on history or replies with a numeric
+limit. Repeat bounds on cursor pages. This tracks messages by timestamp and
+does not capture subsequent edits or deletions. Use a fixed upper bound and
+advance your watermark only after the whole interval succeeds.
+
+Saved lists cap at 250 items, 20 pages and 50 message fetches per call.
+Unread scans cap at 100 channels and 50 messages per channel. Inspect partial
+receipts before assuming coverage. Download streams cap at three per process.

@@ -35,8 +35,7 @@ func logFilePath() (string, error) {
 	return path, nil
 }
 
-// prepareLogFile creates path owner-only because logs can carry message text
-// when SLACK_MCP_LOG_PARAMS=debug.
+// Keep diagnostic files private even when logging only metadata.
 func prepareLogFile(path string, maxBytes int64) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err

@@ -33,15 +33,17 @@ func TestUnitLoggerMiddlewareOneInfoLinePerCall(t *testing.T) {
 	if assert.Equal(t, 1, logs.Len()) {
 		entry := logs.All()[0]
 		assert.Equal(t, "Request finished", entry.Message)
+		assert.EqualValues(t, 2, entry.ContextMap()["content_bytes"])
 		assert.Equal(t, "conversations_replies", entry.ContextMap()["tool"])
 	}
 }
 
-func TestUnitLoggerMiddlewareLogsParamsAtInfoWhenOptedIn(t *testing.T) {
+func TestUnitLoggerMiddlewareNeverLogsArguments(t *testing.T) {
 	logs := runLoggerMiddleware(t, true)
 	received := logs.FilterMessage("Request received").All()
 	if assert.Len(t, received, 1) {
-		assert.Contains(t, received[0].ContextMap(), "params")
+		assert.NotContains(t, received[0].ContextMap(), "params")
+		assert.Contains(t, received[0].ContextMap(), "argument_count")
 	}
 }
 
@@ -73,4 +75,23 @@ func TestUnitErrorRecoveryMiddlewareKeepsCancellationOutOfTheLog(t *testing.T) {
 	assert.NoError(t, err)
 	assert.True(t, res.IsError)
 	assert.Equal(t, 0, logs.Len())
+}
+
+func TestAmbiguousWriteOutcomes(t *testing.T) {
+	for _, tc := range []struct{ tool, action, want string }{
+		{"messages_delete", "prepare", "network_error"},
+		{"messages_delete", "execute", "outcome_unknown"},
+		{"conversations_add_message", "prepare", "outcome_unknown"},
+		{"channels_list", "", "network_error"},
+	} {
+		var req mcp.CallToolRequest
+		req.Params.Name = tc.tool
+		req.Params.Arguments = map[string]any{"action": tc.action}
+		run := buildErrorRecoveryMiddleware(zap.NewNop())(func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return nil, context.DeadlineExceeded
+		})
+		result, err := run(t.Context(), req)
+		assert.NoError(t, err)
+		assert.Equal(t, tc.want, handler.ErrorCode(result), tc.tool)
+	}
 }

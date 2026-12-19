@@ -1,0 +1,167 @@
+"""Independent wire checks. Only launch isolated demo binaries with empty homes."""
+import contextlib
+import http.client
+import itertools
+import json
+import pathlib
+import select
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+MODERN = '2026-07-28'
+CLIENT = {'name': 'wire-check', 'version': '1'}
+IDS = itertools.count(1)
+META = {'io.modelcontextprotocol/protocolVersion': MODERN,
+        'io.modelcontextprotocol/clientCapabilities': {},
+        'io.modelcontextprotocol/clientInfo': CLIENT}
+
+
+def request(method, params=None, modern=True):
+    data = dict(params or {})
+    if modern:
+        data.setdefault('_meta', META)
+    return dict(jsonrpc='2.0', id=next(IDS), method=method, params=data)
+
+
+@contextlib.contextmanager
+def demo(binary, preset='legacy-full', port=None):
+    with tempfile.TemporaryDirectory() as home:
+        env = dict(HOME=home, SLACK_MCP_XOXC_TOKEN='demo', SLACK_MCP_XOXD_TOKEN='demo',
+                   SLACK_MCP_LOG_LEVEL='error', SLACK_MCP_TOOL_PRESET=preset)
+        if port:
+            env.update(SLACK_MCP_HOST='127.0.0.1', SLACK_MCP_PORT=str(port),
+                       SLACK_MCP_API_KEY='wire-fixture')
+        cmd = [str(pathlib.Path(binary).resolve()), '--transport', 'http' if port else 'stdio']
+        with subprocess.Popen(cmd, cwd=home, env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, bufsize=0) as proc:
+            try:
+                yield proc
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+
+def stdio(proc, data):
+    proc.stdin.write(json.dumps(data).encode() + b'\n')
+    if 'id' not in data:
+        return
+    while select.select([proc.stdout], [], [], 5)[0]:
+        reply = json.loads(proc.stdout.readline())
+        if reply.get('id') == data['id']:
+            return reply
+    raise TimeoutError(data['method'])
+
+
+def check(reply, cache=False):
+    assert 'result' in reply, reply.get('error')
+    result = reply['result']
+    assert result.get('resultType') == 'complete', list(result)
+    if cache:
+        assert result['cacheScope'] == 'private' and result['ttlMs'] == 0
+    return result
+
+
+def catalog(binary, version, preset='legacy-full'):
+    with demo(binary, preset) as p:
+        modern = version == MODERN
+        if modern:
+            discovery = check(stdio(p, request('server/discover')), True)
+            assert MODERN in discovery['supportedVersions']
+        else:
+            info = dict(protocolVersion=version, capabilities={}, clientInfo=CLIENT)
+            init = stdio(p, request('initialize', info, False))
+            assert init['result']['protocolVersion'] == version
+            stdio(p, dict(jsonrpc='2.0', method='notifications/initialized'))
+        reply = stdio(p, request('tools/list', modern=modern))
+        result = check(reply, True) if modern else reply['result']
+        tools = result['tools']
+        if modern:
+            assert tools == check(stdio(p, request('tools/list')), True)['tools']
+            resources = check(stdio(p, request('resources/list')), True)['resources']
+            assert len(resources) == 2
+            for item in resources:
+                check(stdio(p, request('resources/read', dict(uri=item['uri']))), True)
+            status = check(stdio(p, request('tools/call', dict(name='slack_auth_status', arguments={}))))
+            assert not status.get('isError')
+            assert 'error' in stdio(p, request('ping', {'_meta': {
+                **META, 'io.modelcontextprotocol/protocolVersion': '2099-01-01'}}))
+        print(version, preset, len(tools), len(json.dumps(tools, separators=(',', ':')).encode()))
+        by_name = {t['name']: t for t in tools}
+        assert len(by_name) == len(tools)
+        return by_name
+
+
+def network(binary):
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    with demo(binary, port=port) as p:
+        for _ in range(200):
+            assert p.poll() is None
+            try:
+                with socket.create_connection(('127.0.0.1', port), timeout=1):
+                    break
+            except ConnectionRefusedError:
+                time.sleep(.01)
+
+        def post(method, params=None, **extra):
+            headers = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream',
+                       'MCP-Protocol-Version': MODERN, 'Mcp-Method': method,
+                       'Authorization': 'Bearer wire-fixture', **extra}
+            with contextlib.closing(http.client.HTTPConnection('127.0.0.1', port, timeout=4)) as conn:
+                conn.request('POST', '/mcp', json.dumps(request(method, params)), headers)
+                response = conn.getresponse()
+                raw = response.read()
+                if raw.startswith((b'event:', b'data:', b'id:', b':')):
+                    raw = next(line[5:] for line in raw.splitlines() if line.startswith(b'data:'))
+                return response.status, response.headers, raw
+
+        code, headers, _ = post('server/discover', Authorization='')
+        assert code == 401 and headers['WWW-Authenticate'].startswith('Bearer')
+        assert post('tools/list', Origin='https://example.invalid')[0] == 403
+        for method in ['server/discover', 'tools/list']:
+            code, headers, body = post(method)
+            assert code == 200 and not headers.get('Mcp-Session-Id'), (code, body[:160])
+            check(json.loads(body), True)
+        args = dict(name='slack_auth_status', arguments={})
+        code, _, body = post('tools/call', args, **{'Mcp-Name': args['name']})
+        assert code == 200 and not check(json.loads(body)).get('isError')
+        for mismatch in [{'Mcp-Name': 'wrong'}, {'Mcp-Method': 'ping'}, {'MCP-Protocol-Version': '2099-01-01'}]:
+            code, _, body = post('tools/call', args, **{'Mcp-Name': args['name'], **mismatch})
+            assert code == 400 or 'error' in json.loads(body), mismatch
+        print('HTTP discovery, auth, origin, headers and tool call passed')
+
+
+def main(binary, baseline=None):
+    for profile, size in [('legacy-full', 73), ('daily-power', 17)]:
+        tools = catalog(binary, '2025-03-26', profile)
+        assert len(tools) == size
+        if baseline:
+            old = catalog(baseline, '2025-03-26', profile)
+            assert old.keys() == tools.keys()
+            for name, item in old.items():
+                schema = item['inputSchema']
+                new = tools[name]['inputSchema']
+                assert schema.get('required') == new.get('required'), name
+                assert item.get('annotations') == tools[name].get('annotations'), name
+                for key, spec in schema.get('properties', {}).items():
+                    changed = new['properties'][key]
+                    assert {k:v for k,v in spec.items() if k!='description'} == {
+                        k:v for k,v in changed.items() if k!='description'}, (name,key)
+    for version in ('2025-06-18', '2025-11-25', MODERN):
+        assert len(catalog(binary, version)) == 73
+    for name in ['triage', 'research', 'communication', 'workspace']:
+        catalog(binary, MODERN, name)
+    network(binary)
+
+
+if __name__ == '__main__':
+    if not __debug__:
+        raise RuntimeError('assertions required')
+    main(*sys.argv[1:])

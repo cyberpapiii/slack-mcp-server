@@ -215,3 +215,9 @@ release: ## Create release tag. Usage: make release TAG=v1.2.3 [RELEASE_REMOTE=p
 	@git remote get-url "$(RELEASE_REMOTE)" >/dev/null 2>&1 || { echo "unknown remote $(RELEASE_REMOTE); origin is upstream, set RELEASE_REMOTE to your fork"; exit 1; }
 	git tag -a "$(TAG)" -m "Release $(TAG)"
 	git push "$(RELEASE_REMOTE)" "$(TAG)"
+
+.PHONY: test-protocol
+test-protocol: ## Independent demo clients, temporary home and loopback only
+	@set -eu; d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; \
+	$(GO) build -o "$$d/candidate" ./cmd/slack-mcp-server; \
+	python3 scripts/protocol-check.py "$$d/candidate" $(BASELINE)

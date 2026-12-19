@@ -168,3 +168,21 @@ func BuildResourceMiddleware(transport string, logger *zap.Logger) server.Resour
 		}
 	}
 }
+
+// ProtectHTTP guards discovery and session management as well as tool calls.
+// This endpoint is for native agents. Browser origins have no allowlist.
+func ProtectHTTP(next http.Handler, logger *zap.Logger) http.Handler {
+	a := accessFromEnv()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.Header.Values("Origin")) != 0 {
+			http.Error(w, "origin forbidden", http.StatusForbidden)
+			return
+		}
+		if a.authenticate(AuthFromRequest(r.Context(), r), TransportHTTP, logger) != nil {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="slack-mcp"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}

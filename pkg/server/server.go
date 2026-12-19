@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
 	"github.com/korotovsky/slack-mcp-server/pkg/handler"
@@ -29,8 +31,7 @@ type MCPServer struct {
 	cacheToolsOnce sync.Once
 }
 
-// LogParamsFromEnv reads SLACK_MCP_LOG_PARAMS: "debug" turns parameter
-// logging on.
+// LogParamsFromEnv reads SLACK_MCP_LOG_PARAMS: "debug" logs argument counts only.
 func LogParamsFromEnv(getenv func(string) string) bool {
 	return strings.EqualFold(getenv("SLACK_MCP_LOG_PARAMS"), "debug")
 }
@@ -42,7 +43,8 @@ func NewMCPServer(provider *provider.ApiProvider, transport string, logger *zap.
 	serverOpts := append([]server.ServerOption{
 		server.WithLogging(),
 		server.WithToolCapabilities(true),
-		server.WithResourceCapabilities(true, true),
+		server.WithResourceCapabilities(false, true),
+		server.WithCacheHints(0, mcp.CacheScopePrivate),
 		server.WithResourceHandlerMiddleware(auth.BuildResourceMiddleware(transport, logger)),
 	}, toolHandlerOptions(transport, logger, logParams)...)
 	s := server.NewMCPServer("Slack MCP Server", version.Version, serverOpts...)
@@ -146,10 +148,16 @@ func (s *MCPServer) ServeHTTP(addr string) *server.StreamableHTTPServer {
 		zap.String("context", "console"),
 		zap.String("address", addr),
 	)
-	return server.NewStreamableHTTPServer(s.server,
+	httpServer := &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 90 * time.Second}
+	transport := server.NewStreamableHTTPServer(s.server,
+		server.WithStreamableHTTPServer(httpServer),
 		server.WithEndpointPath("/mcp"),
 		server.WithHTTPContextFunc(auth.AuthFromRequest),
 	)
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", auth.ProtectHTTP(transport, s.logger))
+	httpServer.Handler = mux
+	return transport
 }
 
 func (s *MCPServer) ServeStdio() error {
