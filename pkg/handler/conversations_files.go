@@ -6,10 +6,12 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -154,6 +156,11 @@ func (ch *ConversationsHandler) FilesListHandler(ctx context.Context, request mc
 	nextCursor := nextFilesCursor(paging)
 
 	resolver := ch.messages.newUserResolver(ctx)
+	authors := make([]string, len(files))
+	for i, f := range files {
+		authors[i] = f.User
+	}
+	resolver.prefetch(authors)
 	rows := make([]fileRow, 0, len(files))
 	for _, f := range files {
 		rows = append(rows, fileRowFromSlack(f, params.channel, resolver.label))
@@ -337,6 +344,29 @@ func downloadPath(root string, f *slack.File) string {
 	return filepath.Join(root, f.ID+"-"+name)
 }
 
+// Wait for an in-flight writer to publish before checking the existing file.
+// A cancelled waiter never interrupts another caller's transfer.
+var downloadWriters sync.Map
+var downloadSlots = make(chan struct{}, 3)
+
+func lockDownload(ctx context.Context, dest string) (func(), error) {
+	done := make(chan struct{})
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		active, loaded := downloadWriters.LoadOrStore(dest, done)
+		if !loaded {
+			return func() { downloadWriters.Delete(dest); close(done) }, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-active.(chan struct{}):
+		}
+	}
+}
+
 func (ch *ConversationsHandler) FilesDownloadHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 
 	root, err := downloadRoot(ch.settings.DownloadDir)
@@ -354,29 +384,59 @@ func (ch *ConversationsHandler) FilesDownloadHandler(ctx context.Context, reques
 		return nil, err
 	}
 
+	if fileInfo.ID != fileID || strings.ContainsAny(fileID+fileInfo.Filetype, "/\\") || fileInfo.Size < 0 {
+		return nil, invalidArguments("invalid file metadata")
+	}
 	dest := downloadPath(root, fileInfo)
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		ch.logger.Error("Failed to create download directory", zap.Error(err))
-		return nil, err
-	}
-
-	// A file already on disk at its full size is the end state this call wants,
-	// so report it rather than re-fetching the same bytes.
-	if info, statErr := os.Stat(dest); statErr == nil && fileInfo.Size > 0 && info.Size() == int64(fileInfo.Size) {
-		return downloadResult(fileInfo, dest, "already_present"), nil
-	}
-
-	content, err := ch.fileBytes(ctx, fileInfo, maxDownloadBytes)
+	unlock, err := lockDownload(ctx, dest)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(dest, content, 0o644); err != nil {
-		ch.logger.Error("Failed to write downloaded file", zap.Error(err))
+	defer unlock()
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, err
 	}
-
-	fileInfo.Size = len(content)
-	return downloadResult(fileInfo, dest, "downloaded"), nil
+	if info, err := os.Lstat(dest); err == nil {
+		if !info.Mode().IsRegular() {
+			return nil, invalidArguments("destination is not a regular file")
+		}
+		if fileInfo.Size > 0 && info.Size() == int64(fileInfo.Size) && info.Mode().Perm()&0077 == 0 {
+			return downloadResult(fileInfo, dest, "already_present"), nil
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	select {
+	case downloadSlots <- struct{}{}:
+		defer func() { <-downloadSlots }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	tmp, err := os.CreateTemp(root, ".slack-download-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmp.Name())
+	n, writeErr := ch.streamFile(ctx, fileInfo, tmp, maxDownloadBytes)
+	closeErr := tmp.Close()
+	if writeErr != nil {
+		return nil, writeErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if fileInfo.Size > 0 && n != fileInfo.Size {
+		return nil, fmt.Errorf("download size mismatch: expected %d bytes, received %d", fileInfo.Size, n)
+	}
+	if err := os.Rename(tmp.Name(), dest); err != nil {
+		return nil, err
+	}
+	downloaded := *fileInfo
+	downloaded.Size = n
+	return downloadResult(&downloaded, dest, "downloaded"), nil
 }
 
 func downloadResult(f *slack.File, path, outcome string) *mcp.CallToolResult {
@@ -407,22 +467,31 @@ func (ch *ConversationsHandler) fileInfo(ctx context.Context, fileID string, lim
 // fileBytes downloads a file's content and stops reading once it passes
 // limit, in case the content is larger than the metadata said.
 func (ch *ConversationsHandler) fileBytes(ctx context.Context, f *slack.File, limit int) ([]byte, error) {
+	var buf bytes.Buffer
+	_, err := ch.streamFile(ctx, f, &buf, limit)
+	if err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func (ch *ConversationsHandler) streamFile(ctx context.Context, f *slack.File, w io.Writer, limit int) (int, error) {
 	downloadURL := f.URLPrivateDownload
 	if downloadURL == "" {
 		downloadURL = f.URLPrivate
 	}
 	if downloadURL == "" {
-		return nil, invalidArguments("file has no downloadable URL")
+		return 0, invalidArguments("file has no downloadable URL")
 	}
-	var buf bytes.Buffer
-	if err := ch.api.GetFileContext(ctx, downloadURL, &cappedWriter{w: &buf, remaining: limit}); err != nil {
+	writer := &cappedWriter{w: w, remaining: limit}
+	if err := ch.api.GetFileContext(ctx, downloadURL, writer); err != nil {
 		if errors.Is(err, errFileTooLarge) {
-			return nil, fileTooLarge(limit)
+			return 0, fileTooLarge(limit)
 		}
 		ch.logger.Debug("Slack GetFileContext failed", zap.Error(err))
-		return nil, err
+		return 0, err
 	}
-	return buf.Bytes(), nil
+	return limit - writer.remaining, nil
 }
 
 func fileTooLarge(limit int) error {
@@ -434,7 +503,7 @@ var errFileTooLarge = errors.New("file exceeds the size limit")
 // cappedWriter passes at most remaining bytes to w and fails the write that
 // would go past them.
 type cappedWriter struct {
-	w         *bytes.Buffer
+	w         io.Writer
 	remaining int
 }
 

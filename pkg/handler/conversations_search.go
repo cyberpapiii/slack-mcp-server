@@ -29,6 +29,10 @@ type searchParams struct {
 }
 
 func (ch *ConversationsHandler) ConversationsSearchHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	budget, err := outputBudget(request)
+	if err != nil {
+		return nil, err
+	}
 	params, err := ch.parseParamsToolSearch(ctx, request)
 	if err != nil {
 		ch.logger.Debug("Failed to parse search params", zap.Error(err))
@@ -55,12 +59,21 @@ func (ch *ConversationsHandler) ConversationsSearchHandler(ctx context.Context, 
 	}
 	ch.logger.Debug("Search completed", zap.Int("matches", len(messagesRes.Matches)))
 
-	messages := ch.messages.searchRows(ctx, messagesRes.Matches, mode)
 	nextCursor := ""
-	if messagesRes.Pagination.Page < messagesRes.Pagination.PageCount {
-		nextCursor = encodePageCursor(messagesRes.Pagination.Page + 1)
+	if params.page < max(messagesRes.Pagination.PageCount, messagesRes.Paging.Pages) {
+		nextCursor = encodePageCursor(params.page + 1)
 	}
-	return marshalMessagesToCSV(messages, ch.messages.render(mode, SlackResultMeta(nextCursor, false, "")))
+	meta := SlackResultMeta(nextCursor, false, "")
+	if request.GetBool("compact", false) {
+		refs := make([]messageRef, len(messagesRes.Matches))
+		for i, match := range messagesRes.Matches {
+			m := searchMatchMessage(match)
+			refs[i] = messageRef{m.Channel, m.Timestamp, m.ThreadTimestamp, m.User, m.Text}
+		}
+		return referenceCSV(refs, meta, budget)
+	}
+	messages := ch.messages.searchRows(ctx, messagesRes.Matches, mode)
+	return boundedMessages(messages, ch.messages.render(mode, meta), budget)
 }
 
 func (ch *ConversationsHandler) parseParamsToolSearch(ctx context.Context, req mcp.CallToolRequest) (*searchParams, error) {

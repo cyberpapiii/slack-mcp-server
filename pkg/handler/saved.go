@@ -51,6 +51,9 @@ func (item SavedItemRow) channel() string { return item.ChannelID }
 
 const (
 	defaultSavedLimit = 50
+	maxSavedItems     = 250
+	maxSavedPages     = 20
+	maxSavedHydration = 50
 	// maxSavedPageSize is the largest page saved_list asks saved.list for.
 	maxSavedPageSize = 50
 )
@@ -68,7 +71,7 @@ func NewSavedHandler(api SavedAPI, messages MessagePipeline, logger *zap.Logger,
 
 func (h *SavedHandler) SavedListHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	filter := request.GetString("filter", "saved")
-	limit := pageLimit(request, defaultSavedLimit, 0)
+	limit := pageLimit(request, defaultSavedLimit, maxSavedItems)
 	includeMessages := request.GetBool("include_messages", true)
 
 	mode, err := h.settings.outputMode(request)
@@ -87,11 +90,13 @@ func (h *SavedHandler) listSaved(ctx context.Context, filter string, limit int, 
 	var allMessages []Message
 	nextCursor := ""
 	fetched := 0
-	pageSize := min(limit, maxSavedPageSize)
+	seen := make(map[string]bool)
+	hydrated, skipped := 0, 0
 	// stopErr is set once the walk has to stop early. The rest of the page in
 	// hand is still listed, without messages, so nextCursor stays a valid
 	// resume point.
 	var stopErr error
+	partialReason := ""
 
 	for fetched < limit && stopErr == nil {
 		if cursor != "" {
@@ -101,6 +106,13 @@ func (h *SavedHandler) listSaved(ctx context.Context, filter string, limit int, 
 			}
 		}
 
+		if len(seen) == maxSavedPages {
+			partialReason = "saved page limit reached; continue with cursor"
+			stopErr = errors.New(partialReason)
+			break
+		}
+		seen[cursor] = true
+		pageSize := min(limit-fetched, maxSavedPageSize)
 		resp, err := h.api.SavedList(ctx, filter, pageSize, cursor)
 		if err != nil {
 			if len(allItems) > 0 && ctx.Err() != nil {
@@ -110,12 +122,12 @@ func (h *SavedHandler) listSaved(ctx context.Context, filter string, limit int, 
 			h.logger.Debug("SavedList failed", zap.Error(err))
 			return nil, fmt.Errorf("failed to list saved items: %w", err)
 		}
+		if len(resp.Items) > pageSize {
+			return nil, fmt.Errorf("saved.list exceeded the requested page size; retry with a larger limit")
+		}
 		nextCursor = resp.NextCursor
 
 		for _, item := range resp.Items {
-			if fetched >= limit {
-				break
-			}
 			allItems = append(allItems, newSavedItemRow(item))
 			fetched++
 
@@ -126,6 +138,11 @@ func (h *SavedHandler) listSaved(ctx context.Context, filter string, limit int, 
 				stopErr = err
 				continue
 			}
+			if hydrated >= maxSavedHydration {
+				skipped++
+				continue
+			}
+			hydrated++
 			msgs, err := h.savedItemMessages(ctx, item, mode)
 			if err != nil {
 				stopErr = err
@@ -137,21 +154,29 @@ func (h *SavedHandler) listSaved(ctx context.Context, filter string, limit int, 
 		if resp.NextCursor == "" {
 			break
 		}
+		if seen[resp.NextCursor] {
+			nextCursor = ""
+			partialReason = "saved.list repeated a cursor; pagination stopped"
+			stopErr = errors.New(partialReason)
+			break
+		}
 		cursor = resp.NextCursor
 	}
 
 	if stopErr != nil && len(allItems) == 0 {
 		return nil, stopErr
 	}
-	partialReason := ""
-	if stopErr != nil {
+	if stopErr != nil && partialReason == "" {
 		h.logger.Warn(capability.SavedList+" stopped early; returning the items listed so far", zap.Int("items", len(allItems)), zap.Error(stopErr))
 		partialReason = capability.SavedList + " stopped before the walk finished"
 		if includeMessages {
 			partialReason += "; some rows have no message"
 		}
 	}
-	meta := SlackResultMeta(nextCursor, stopErr != nil, partialReason)
+	if skipped > 0 {
+		partialReason = strings.TrimSpace(partialReason + fmt.Sprintf(" %d messages beyond the fetch limit; use conversations_get_message with Channel and MsgID", skipped))
+	}
+	meta := SlackResultMeta(nextCursor, partialReason != "", partialReason)
 
 	if includeMessages && len(allMessages) > 0 {
 		opts := h.messages.render(mode, meta)
@@ -190,6 +215,9 @@ func (h *SavedHandler) savedItemMessages(ctx context.Context, item provider.Save
 // unavailablePlaceholder is the row text for a saved message that could not
 // be fetched, named by the failure's error code.
 func unavailablePlaceholder(err error) string {
+	if provider.IsMessageNotFound(err) {
+		return "[message content unavailable: message_not_found]"
+	}
 	code := codeToolError
 	var typed *ToolError
 	if errors.As(TypeError(err, false), &typed) {
@@ -365,7 +393,7 @@ func (h *SavedHandler) Tools() []ToolDef {
 				mcp.DefaultString("saved"),
 			),
 			mcp.WithNumber("limit",
-				mcp.Description(fmt.Sprintf("Maximum number of items to return from this page. Default is %d.", defaultSavedLimit)),
+				mcp.Description(fmt.Sprintf("Maximum number of items to return from this page (capped at 250). Up to 50 messages fetched. Default is %d.", defaultSavedLimit)),
 				mcp.DefaultNumber(defaultSavedLimit),
 			),
 			mcp.WithString("cursor",

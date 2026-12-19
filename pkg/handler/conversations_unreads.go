@@ -126,7 +126,7 @@ func (ch *ConversationsHandler) processClientCountsResponse(ctx context.Context,
 		return nil, ctx.Err()
 	}
 
-	var allMessages []Message
+	var raw []slack.Message
 	for i := range unreadChannels {
 		if unreadChannels[i].LastRead == "" {
 			// No bound: unbounded history would mislead. Same conservative 1
@@ -149,10 +149,13 @@ func (ch *ConversationsHandler) processClientCountsResponse(ctx context.Context,
 		// Zero-row window still reports ≥1 when HasUnreads was true.
 		unreadChannels[i].UnreadCount = unreadCountFromHistory(unreadChannels[i].UnreadCount, len(history.Messages), nil)
 
-		channelMessages := ch.messages.rows(ctx, history.Messages, unreadChannels[i].ChannelID, false, mode)
-		allMessages = append(allMessages, channelMessages...)
+		if history.HasMore || history.ResponseMetaData.NextCursor != "" {
+			coverage.truncated = append(coverage.truncated, unreadChannels[i].ChannelID)
+		}
+		raw = collectMessages(raw, unreadChannels[i].ChannelID, history.Messages)
 	}
 
+	allMessages := ch.messages.rows(ctx, raw, "", false, mode)
 	ch.logger.Debug("Fetched unread messages", zap.Int("total", len(allMessages)))
 
 	return marshalMessagesToCSV(allMessages, ch.messages.render(mode, coverage.meta()))
@@ -163,7 +166,8 @@ func (ch *ConversationsHandler) processClientCountsResponse(ctx context.Context,
 type unreadsCoverage struct {
 	mutedUnavailable bool
 	maxChannels      int
-	dropped          int      // unread channels cut by max_channels
+	dropped          int // unread channels cut by max_channels
+	truncated        []string
 	failed           []string // channels whose history fetch failed
 	unbounded        []string // channels with no last_read, so no history window
 }
@@ -175,6 +179,9 @@ func (c unreadsCoverage) meta() ResultMeta {
 	}
 	if c.dropped > 0 {
 		reasons = append(reasons, fmt.Sprintf("max_channels=%d reached, %d more unread channels not listed", c.maxChannels, c.dropped))
+	}
+	if len(c.truncated) > 0 {
+		reasons = append(reasons, "more history available for "+strings.Join(c.truncated, " "))
 	}
 	if len(c.failed) > 0 {
 		reasons = append(reasons, "history fetch failed for "+strings.Join(c.failed, " "))
@@ -350,6 +357,9 @@ func (ch *ConversationsHandler) sortChannelsByPriority(channels []UnreadChannel)
 func (ch *ConversationsHandler) parseParamsToolUnreads(request mcp.CallToolRequest) (*unreadsParams, error) {
 	maxChannels := positiveInt(request, "max_channels", defaultUnreadsMaxChannels)
 	maxMessagesPerChannel := positiveInt(request, "max_messages_per_channel", defaultUnreadsMessagesPerChannel)
+	if maxChannels > 100 || maxMessagesPerChannel > 50 {
+		return nil, invalidArguments("max_channels must not exceed 100 and max_messages_per_channel must not exceed 50")
+	}
 
 	channelTypes, err := parseChoice("channel_types", request.GetString("channel_types", ""), categoryFilters, allCategories)
 	if err != nil {

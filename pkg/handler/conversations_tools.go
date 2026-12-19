@@ -13,6 +13,9 @@ func (ch *ConversationsHandler) Tools() []ToolDef {
 	activity := mcp.WithBoolean("include_activity_messages", mcp.Description("If true, include activity messages such as 'channel_join' or 'channel_leave'. Default is false."), mcp.DefaultBool(false))
 	cursor := mcp.WithString("cursor", mcp.Description(descCursor))
 	emoji := mcp.WithString("emoji", mcp.Required(), mcp.Description("Emoji name without colons, e.g. 'thumbsup', 'heart', 'rocket'."))
+	budget := mcp.WithNumber("max_bytes", mcp.Description("Optional CSV byte budget (minimum 512). Oversize pages become previews with all message keys. If keys cannot fit, retry with a larger budget."))
+	since := mcp.WithString("since_ts", mcp.Description("Exclusive lower Slack timestamp (1234567890.123456). New messages only, not edits or deletions. Repeat bounds with cursor. Use numeric limit."))
+	before := mcp.WithString("before_ts", mcp.Description("Exclusive upper Slack timestamp (1234567890.123456). Repeat bounds with cursor. Use numeric limit."))
 	return []ToolDef{
 		{Name: capability.ConversationsOpen, Run: ch.ConversationsOpenHandler, Options: []mcp.ToolOption{
 			mcp.WithDescription("Open a direct message (DM) or multi-person direct message (MPIM) with one or more users. Returns the channel ID of the opened conversation."),
@@ -25,10 +28,10 @@ func (ch *ConversationsHandler) Tools() []ToolDef {
 			mcp.WithDescription("Fetch messages from a channel or DM by channel_id. Returns CSV; a #next_cursor line means more messages exist."),
 			channel,
 			activity,
-			cursor,
+			cursor, since, before, budget,
 			mcp.WithString("limit",
 				mcp.DefaultString(fmt.Sprint(defaultConversationsNumericLimit)),
-				mcp.Description(fmt.Sprintf("How much history to fetch: a number of messages (default %d) or a time range ('6h' for the last 6 hours, '1d' for 1 day, '1w' for 1 week, '30d', '90d' which is the free-tier history limit). Ignored when 'cursor' is set.", defaultConversationsNumericLimit)),
+				mcp.Description(fmt.Sprintf("How much history to fetch: a number of messages (1–1000, default %d) or a time range ('6h' for the last 6 hours, '1d' for 1 day, '1w' for 1 week, '30d', '90d' which is the free-tier history limit). Ignored when 'cursor' is set.", defaultConversationsNumericLimit)),
 			),
 			detailOption(),
 		}},
@@ -40,10 +43,10 @@ func (ch *ConversationsHandler) Tools() []ToolDef {
 				mcp.Description("Timestamp of the thread's parent message, or of any message in the thread, in format 1234567890.123456."),
 			),
 			activity,
-			cursor,
+			cursor, since, before, budget,
 			mcp.WithString("limit",
 				mcp.DefaultString(fmt.Sprint(defaultConversationsNumericLimit)),
-				mcp.Description(fmt.Sprintf("How many replies to fetch: a number of messages (default %d) or a time range ('6h' for the last 6 hours, '1d' for 1 day, '30d', '90d' which is the free-tier history limit). Ignored when 'cursor' is set.", defaultConversationsNumericLimit)),
+				mcp.Description(fmt.Sprintf("How many replies to fetch: a number of messages (1–1000, default %d) or a time range ('6h' for the last 6 hours, '1d' for 1 day, '30d', '90d' which is the free-tier history limit). Ignored when 'cursor' is set.", defaultConversationsNumericLimit)),
 			),
 			detailOption(),
 		}},
@@ -56,11 +59,11 @@ func (ch *ConversationsHandler) Tools() []ToolDef {
 			),
 		}},
 		{Name: capability.ConversationsGetMessage, Run: ch.ConversationsGetMessageHandler, Options: []mcp.ToolOption{
-			mcp.WithDescription("Fetch a single message by channel and timestamp. Use the MsgID column from any compact CSV output as the timestamp, for example to re-fetch a message with detail: 'full' after an attachment-truncation receipt. Returns the same CSV format as conversations_history."),
+			mcp.WithDescription("Fetch one message or up to 20 from one channel, in request order. Use the MsgID column from any compact CSV output as the timestamp, for example to re-fetch a message with detail: 'full' after an attachment-truncation receipt. Returns the same CSV format as conversations_history."),
 			channel,
 			mcp.WithString("timestamp",
 				mcp.Required(),
-				mcp.Description("Timestamp of the message to fetch, in format 1234567890.123456."),
+				mcp.Description("Exact timestamp, e.g. 1234567890.123456, or up to 20 comma-separated timestamps."),
 			),
 			detailOption(),
 		}},
@@ -132,6 +135,7 @@ func (ch *ConversationsHandler) Tools() []ToolDef {
 			),
 		}},
 		{Name: capability.ConversationsSearchMessages, Run: ch.ConversationsSearchHandler, Options: []mcp.ToolOption{
+			budget, mcp.WithBoolean("compact", mcp.Description("Return CSV message keys, user IDs and previews up to 160 bytes. Skips name and attachment enrichment.")),
 			mcp.WithDescription("Search messages across channels and DMs. All filters are optional. If no filter is set, search_query is required."),
 			mcp.WithString("search_query",
 				mcp.Description("Search query, e.g. 'marketing report'."),
@@ -192,7 +196,8 @@ func (ch *ConversationsHandler) Tools() []ToolDef {
 			),
 		}},
 		{Name: capability.FilesDownload, Run: ch.FilesDownloadHandler, Options: []mcp.ToolOption{
-			mcp.WithDescription("Save a Slack file to a local directory on the machine running this server and return its path. Use this instead of attachment_get_data when the file is meant to be opened, processed with local tooling, or kept: the bytes go to disk rather than through the response, so there is no size limit worth worrying about and nothing large lands in context. Requires SLACK_MCP_DOWNLOAD_DIR to be configured."),
+			mcp.WithOutputSchema[ToolResult[FileDownloadData]](),
+			mcp.WithDescription("Save a Slack file to a local directory on the machine running this server and return its path. Use this instead of attachment_get_data when the file is meant to be opened, processed with local tooling, or kept: the bytes go to disk rather than through the response, up to 100 MiB. Requires SLACK_MCP_DOWNLOAD_DIR to be configured."),
 			mcp.WithString("file_id",
 				mcp.Required(),
 				mcp.Description("Attachment ID in format Fxxxxxxxxxx, from the AttachmentIDs column of a message row or the FileID column of files_list."),
@@ -246,11 +251,11 @@ func (ch *ConversationsHandler) Tools() []ToolDef {
 				mcp.DefaultString(allCategories),
 			),
 			mcp.WithNumber("max_channels",
-				mcp.Description(fmt.Sprintf("Maximum number of channels to fetch unreads from. Default is %d.", defaultUnreadsMaxChannels)),
+				mcp.Description(fmt.Sprintf("Maximum number of channels to fetch unreads from (up to 100). Default is %d.", defaultUnreadsMaxChannels)),
 				mcp.DefaultNumber(defaultUnreadsMaxChannels),
 			),
 			mcp.WithNumber("max_messages_per_channel",
-				mcp.Description(fmt.Sprintf("Maximum messages to fetch per channel. Default is %d.", defaultUnreadsMessagesPerChannel)),
+				mcp.Description(fmt.Sprintf("Maximum messages to fetch per channel (up to 50). Default is %d.", defaultUnreadsMessagesPerChannel)),
 				mcp.DefaultNumber(defaultUnreadsMessagesPerChannel),
 			),
 			mcp.WithBoolean("mentions_only",

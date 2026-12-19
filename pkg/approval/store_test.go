@@ -74,3 +74,23 @@ func TestNewBindingNeedsAnActorAndTool(t *testing.T) {
 	_, err = NewBinding("T1", "U1", "", archiveArgs{"C1"}, nil)
 	assert.ErrorIs(t, err, ErrBinding)
 }
+
+func TestFullStoreKeepsPendingApprovals(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewStore()
+		b := testBinding(t)
+		first, _, err := s.Prepare(b)
+		require.NoError(t, err)
+		for range maxRecords - 1 {
+			_, _, err = s.Prepare(b)
+			require.NoError(t, err)
+		}
+		_, _, err = s.Prepare(b)
+		require.ErrorIs(t, err, ErrFull)
+		require.NoError(t, s.Consume(first, b))
+		require.ErrorIs(t, s.Consume(first, b), ErrReplay)
+		time.Sleep(TTL)
+		_, _, err = s.Prepare(b)
+		require.NoError(t, err)
+	})
+}

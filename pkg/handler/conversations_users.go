@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/gocarina/gocsv"
@@ -54,6 +55,7 @@ func (ch *ConversationsHandler) UsersResource(ctx context.Context, request mcp.R
 		})
 	}
 
+	slices.SortFunc(usersList, func(a, b User) int { return strings.Compare(a.UserID, b.UserID) })
 	csvBytes, err := gocsv.MarshalBytes(&usersList)
 	if err != nil {
 		ch.logger.Error("Failed to marshal users to CSV", zap.Error(err))

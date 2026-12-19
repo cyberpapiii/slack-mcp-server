@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +24,8 @@ type conversationParams struct {
 	latest   string
 	cursor   string
 	activity bool
+	budget   int
+	delta    bool
 }
 
 func (ch *ConversationsHandler) ConversationsGetMessageHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -44,6 +47,9 @@ func (ch *ConversationsHandler) ConversationsGetMessageHandler(ctx context.Conte
 		return nil, err
 	}
 
+	if strings.Contains(timestamp, ",") {
+		return ch.getMessages(ctx, channel, timestamp, mode)
+	}
 	msg, err := ch.messages.message(ctx, channel, timestamp)
 	if err != nil {
 		return nil, err
@@ -51,6 +57,39 @@ func (ch *ConversationsHandler) ConversationsGetMessageHandler(ctx context.Conte
 
 	messages := ch.messages.rows(ctx, []slack.Message{msg}, channel, true, mode)
 	return marshalMessagesToCSV(messages, ch.messages.render(mode, slackMeta()))
+}
+
+var slackTimestamp = regexp.MustCompile(`^[0-9]{10}\.[0-9]{6}$`)
+
+func (ch *ConversationsHandler) getMessages(ctx context.Context, channel, raw string, mode text.OutputMode) (*mcp.CallToolResult, error) {
+	timestamps := strings.SplitN(raw, ",", 21)
+	if len(timestamps) > 20 {
+		return nil, invalidArguments("at most 20 timestamps per call")
+	}
+	for i, ts := range timestamps {
+		timestamps[i] = strings.TrimSpace(ts)
+		if !slackTimestamp.MatchString(timestamps[i]) {
+			return nil, invalidArguments("timestamps must be in format 1234567890.123456")
+		}
+	}
+	msgs, errs := fetchInOrder(ctx, len(timestamps), fanOutWorkers, func(ctx context.Context, i int) (slack.Message, error) {
+		return ch.messages.message(ctx, channel, timestamps[i])
+	}, nil)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	failed := 0
+	for i, err := range errs {
+		if err != nil {
+			failed++
+			msgs[i] = slack.Message{Msg: slack.Msg{Timestamp: timestamps[i], Text: unavailablePlaceholder(err)}}
+		}
+	}
+	meta := slackMeta()
+	if failed > 0 {
+		meta = SlackResultMeta("", true, fmt.Sprintf("%d of %d requested messages unavailable", failed, len(msgs)))
+	}
+	return marshalMessagesToCSV(ch.messages.rows(ctx, msgs, channel, true, mode), ch.messages.render(mode, meta))
 }
 
 func (ch *ConversationsHandler) ConversationsHistoryHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -102,11 +141,26 @@ func (ch *ConversationsHandler) ConversationsRepliesHandler(ctx context.Context,
 }
 
 func (ch *ConversationsHandler) conversationPage(ctx context.Context, params *conversationParams, page []slack.Message, hasMore bool, nextCursor string) (*mcp.CallToolResult, error) {
+	if params.delta {
+		// Slack may include the thread parent outside the requested range.
+		// Do not mutate a shared provider response.
+		filtered := make([]slack.Message, 0, len(page))
+		for _, m := range page {
+			if m.Timestamp > params.oldest && (params.latest == "" || m.Timestamp < params.latest) {
+				filtered = append(filtered, m)
+			}
+		}
+		page = filtered
+	}
 	messages := ch.messages.rows(ctx, page, params.channel, params.activity, params.mode)
-	if !hasMore {
+	if !hasMore && !params.delta {
 		nextCursor = ""
 	}
-	return marshalMessagesToCSV(messages, ch.messages.render(params.mode, SlackResultMeta(nextCursor, false, "")))
+	meta := SlackResultMeta(nextCursor, false, "")
+	if hasMore && nextCursor == "" {
+		meta = SlackResultMeta("", true, "Slack indicated more messages without a cursor; narrow the timestamp window")
+	}
+	return boundedMessages(messages, ch.messages.render(params.mode, meta), params.budget)
 }
 
 func (ch *ConversationsHandler) parseParamsToolConversations(ctx context.Context, request mcp.CallToolRequest) (*conversationParams, error) {
@@ -130,6 +184,22 @@ func (ch *ConversationsHandler) parseParamsToolConversations(ctx context.Context
 			return nil, err
 		}
 	}
+	params.budget, err = outputBudget(request)
+	if err != nil {
+		return nil, err
+	}
+	since, before := request.GetString("since_ts", ""), request.GetString("before_ts", "")
+	for _, key := range []string{"since_ts", "before_ts"} {
+		if _, provided := request.GetArguments()[key]; provided && !slackTimestamp.MatchString(request.GetString(key, "")) {
+			return nil, invalidArguments(key + " must be a Slack timestamp string in format 1234567890.123456")
+		}
+	}
+	if since != "" || before != "" {
+		if params.oldest != "" || (before != "" && before <= since) {
+			return nil, invalidArguments("use numeric limit and exclusive bounds in format 1234567890.123456 with since_ts before before_ts")
+		}
+		params.oldest, params.latest, params.delta = since, before, true
+	}
 	params.channel, err = ch.messages.channelID(ctx, channel)
 	if err != nil {
 		return nil, err
@@ -149,6 +219,9 @@ func limitByNumeric(limit string) (int, error) {
 	if err != nil {
 		return 0, invalidArguments(fmt.Sprintf("invalid limit %q: use a number of messages (e.g. 50) or a time range such as 6h, 1d, 1w, or 1m", limit))
 	}
+	if n < 1 || n > 1000 {
+		return 0, invalidArguments("numeric limit must be between 1 and 1000")
+	}
 	return n, nil
 }
 
@@ -159,8 +232,8 @@ func limitByExpression(limit string, now time.Time) (slackLimit int, oldest, lat
 	suffix := limit[len(limit)-1]
 	numStr := limit[:len(limit)-1]
 	n, err := strconv.Atoi(numStr)
-	if err != nil || n <= 0 {
-		return 0, "", "", invalidArguments(fmt.Sprintf("invalid duration limit %q: must be a positive integer followed by 'h', 'd', 'w', or 'm'", limit))
+	if err != nil || n <= 0 || n > 1000000 {
+		return 0, "", "", invalidArguments(fmt.Sprintf("invalid duration limit %q: must be an integer from 1 to 1000000 followed by 'h', 'd', 'w', or 'm'", limit))
 	}
 	loc := now.Location()
 	startOfToday := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)

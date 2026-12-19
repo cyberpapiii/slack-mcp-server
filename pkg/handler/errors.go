@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"slices"
 	"time"
@@ -143,6 +144,9 @@ func TypeError(err error, mutationAttempted bool) error {
 		return err
 	}
 	if errors.Is(err, context.Canceled) {
+		if mutationAttempted {
+			return outcomeUnknown(err)
+		}
 		return &ToolError{Code: codeCancelled, Message: "the call was cancelled", Cause: err}
 	}
 	if errors.Is(err, provider.ErrBrowserSessionUnavailable) {
@@ -176,7 +180,7 @@ func TypeError(err error, mutationAttempted bool) error {
 	var networkError net.Error
 	isNetwork := errors.As(err, &networkError)
 	timedOut := errors.Is(err, context.DeadlineExceeded) || (isNetwork && networkError.Timeout())
-	if mutationAttempted && timedOut {
+	if mutationAttempted && (timedOut || isNetwork || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
 		return outcomeUnknown(err)
 	}
 	if isNetwork || timedOut {

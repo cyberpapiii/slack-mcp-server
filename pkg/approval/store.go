@@ -10,8 +10,10 @@ import (
 )
 
 const TTL = 5 * time.Minute
+const maxRecords = 4096
 
 var (
+	ErrFull    = errors.New("approval store full; wait for pending approvals to expire")
 	ErrInvalid = errors.New("approval token is invalid")
 	ErrExpired = errors.New("approval token expired")
 	ErrReplay  = errors.New("approval token was already used")
@@ -69,10 +71,15 @@ func (s *Store) Prepare(binding Binding) (string, time.Time, error) {
 	token := base64.RawURLEncoding.EncodeToString(raw)
 	s.mu.Lock()
 	now := time.Now().UTC()
+	defer s.mu.Unlock()
+	if len(s.records) >= maxRecords {
+		s.pruneLocked(now)
+		if len(s.records) >= maxRecords {
+			return "", time.Time{}, ErrFull
+		}
+	}
 	expiresAt := now.Add(TTL)
 	s.records[token] = record{binding: binding, expiresAt: expiresAt}
-	s.pruneLocked(now)
-	s.mu.Unlock()
 	return token, expiresAt, nil
 }
 
@@ -95,6 +102,7 @@ func (s *Store) Consume(token string, expected Binding) error {
 	if rec.binding != expected {
 		return ErrBinding
 	}
+	rec.binding = Binding{}
 	rec.used = true
 	s.records[token] = rec
 	return nil

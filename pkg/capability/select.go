@@ -20,6 +20,18 @@ var presets = []struct {
 }{
 	{PresetLegacyFull, Names},
 	{PresetDailyPower, DailyPowerNames},
+	{"triage", func() []string {
+		return []string{SlackAuthStatus, ActivityUnreads, ConversationsUnreads, SavedList, ConversationsGetMessage, ConversationsReplies, ChannelsMe}
+	}},
+	{"research", func() []string {
+		return []string{SlackAuthStatus, ConversationsSearchMessages, ConversationsGetMessage, ConversationsHistory, ConversationsReplies, UsersSearch, ChannelsList, FilesList, CanvasesRead}
+	}},
+	{"communication", func() []string {
+		return []string{SlackAuthStatus, UsersSearch, ChannelsList, ConversationsGetMessage, ConversationsReplies, ConversationsDraftMessage, ConversationsAddMessage, FilesUpload, ReactionsAdd}
+	}},
+	{"workspace", func() []string {
+		return []string{SlackAuthStatus, ChannelsList, ChannelsMe, ChannelsStarred, UsersSearch, UsergroupsList, UsergroupsMine}
+	}},
 }
 
 func Preset(name string) ([]string, error) {

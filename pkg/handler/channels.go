@@ -78,6 +78,7 @@ func (ch *ChannelsHandler) ChannelsResource(ctx context.Context, request mcp.Rea
 	}
 	channelList := channelRows(channels)
 
+	slices.SortFunc(channelList, func(a, b Channel) int { return strings.Compare(a.ID, b.ID) })
 	csvBytes, err := gocsv.MarshalBytes(&channelList)
 	if err != nil {
 		ch.logger.Error("Failed to marshal channels to CSV", zap.Error(err))

@@ -63,6 +63,16 @@ func NewMessagePipeline(source MessageSource, availability Availability, logger 
 	return MessagePipeline{source: source, availability: availability, logger: logger}
 }
 
+// collectMessages gathers different conversations for one author lookup.
+// Copy each value before filling in the channel omitted by Slack.
+func collectMessages(dst []slack.Message, channel string, page []slack.Message) []slack.Message {
+	for _, msg := range page {
+		msg.Channel = channel
+		dst = append(dst, msg)
+	}
+	return dst
+}
+
 // rows converts Slack messages to CSV rows. channel is the conversation every
 // message belongs to; "" takes each message's own Channel.
 func (p MessagePipeline) rows(ctx context.Context, slackMessages []slack.Message, channel string, includeActivity bool, mode text.OutputMode) []Message {
@@ -380,10 +390,11 @@ func buildLegendHeader(messages []Message, opts renderOptions) string {
 // user that doesn't exist in Slack is only looked up once per batch rather
 // than once per message.
 type userResolver struct {
-	source       MessageSource
-	logger       *zap.Logger
-	ctx          context.Context
-	attemptedIDs map[string]bool
+	source        MessageSource
+	logger        *zap.Logger
+	ctx           context.Context
+	attemptedIDs  map[string]bool
+	singleLookups int
 }
 
 func (p MessagePipeline) newUserResolver(ctx context.Context) *userResolver {
@@ -395,7 +406,7 @@ func (p MessagePipeline) newUserResolver(ctx context.Context) *userResolver {
 // guests, members who joined since the last sync — costs one sequential round
 // trip and one full snapshot rebuild each. After a batch that worked, a user
 // it did not return is not asked for again; after a failed batch resolve
-// falls back to the per-user patch.
+// falls back to at most four individual lookups before displaying IDs.
 func (r *userResolver) prefetch(userIDs []string) {
 	dir := r.source.Directory()
 	var missing []string
@@ -425,9 +436,10 @@ func (r *userResolver) resolve(userID string) (userName, realName string, ok boo
 	if u, ok := r.source.Directory().User(userID); ok {
 		return u.Name, u.RealName, true
 	}
-	if userID == "" || r.attemptedIDs[userID] {
+	if userID == "" || r.attemptedIDs[userID] || r.singleLookups >= 4 || r.ctx.Err() != nil {
 		return userID, userID, false
 	}
+	r.singleLookups++
 	r.attemptedIDs[userID] = true
 	patched, err := r.source.PatchUser(r.ctx, userID)
 	if err != nil {
