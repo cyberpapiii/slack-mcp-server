@@ -11,7 +11,7 @@ import (
 )
 
 func (ap *ApiProvider) channelsCacheSpec() cacheSpec {
-	return cacheFor(ap, "channels", ap.channelsCachePath, &ap.channelsMu, &ap.channelsFlight, func(cached []Channel) {
+	return cacheFor(ap, "channels", ap.channelsCachePath, &ap.channelsMu, &ap.channelsFlight, &ap.channelsFetched, func(cached []Channel) {
 		// Resolve cached DMs against the latest users, even after a rename.
 		users := ap.currentUsers().Users
 		snapshot := newChannelsCache(len(cached))
@@ -47,6 +47,7 @@ func (ap *ApiProvider) ForceRefreshChannels(ctx context.Context) error {
 }
 
 func (ap *ApiProvider) fetchAndStoreChannels(ctx context.Context) error {
+	fetchedAt := time.Now()
 	channels, err := ap.fetchChannels(ctx)
 
 	// Prefer the real fetch error over a misleading "zero channels" when page 1
@@ -73,7 +74,8 @@ func (ap *ApiProvider) fetchAndStoreChannels(ctx context.Context) error {
 		snapshot.add(ch)
 	}
 	ap.channelsSnapshot.Store(snapshot)
-	writeCacheFile(ap.channelsCachePath, channels, ap.logger)
+	ap.channelsFetched.set(fetchedAt)
+	writeCacheFile(ap.channelsCachePath, channels, fetchedAt, ap.logger)
 	ap.channelsReady.Store(true)
 
 	return nil

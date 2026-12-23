@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/provider/edge"
@@ -50,7 +51,7 @@ func newUsersCache(users []slack.User) *UsersCache {
 }
 
 func (ap *ApiProvider) usersCacheSpec() cacheSpec {
-	return cacheFor(ap, "users", ap.usersCachePath, &ap.usersMu, &ap.usersFlight, func(cached []slack.User) {
+	return cacheFor(ap, "users", ap.usersCachePath, &ap.usersMu, &ap.usersFlight, &ap.usersFetched, func(cached []slack.User) {
 		ap.usersSnapshot.Store(newUsersCache(cached))
 		ap.usersReady.Store(true)
 	}, ap.fetchAndStoreUsers)
@@ -203,6 +204,7 @@ func patchSearchIndex(current []userSearchEntry, patched []slack.User) []userSea
 }
 
 func (ap *ApiProvider) fetchAndStoreUsers(ctx context.Context) error {
+	fetchedAt := time.Now()
 	users, err := ap.api.GetUsersContext(ctx, slack.GetUsersOptionLimit(1000))
 	if err != nil {
 		ap.logger.Error("Failed to fetch users", zap.Error(err))
@@ -235,7 +237,8 @@ func (ap *ApiProvider) fetchAndStoreUsers(ctx context.Context) error {
 	// clobbered by an intermediate Store of the pre-Connect snapshot.
 	ap.usersSnapshot.Store(newUsersCache(list))
 
-	writeCacheFile(ap.usersCachePath, list, ap.logger)
+	ap.usersFetched.set(fetchedAt)
+	writeCacheFile(ap.usersCachePath, list, fetchedAt, ap.logger)
 	ap.usersReady.Store(true)
 
 	return nil

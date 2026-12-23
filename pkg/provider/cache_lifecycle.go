@@ -22,32 +22,33 @@ const (
 )
 
 type cacheSpec struct {
-	what   string
-	path   string
-	flight *refreshFlight
-	load   func(context.Context) error
-	fetch  func(context.Context) error
+	what    string
+	flight  *refreshFlight
+	fetched *fetchTime
+	load    func(context.Context) error
+	fetch   func(context.Context) error
 }
 
 // A usable file is served immediately, even when stale. Disk reads and
 // publication are serialized, but the network fetch must run outside the lock.
-func cacheFor[T any](ap *ApiProvider, what, path string, mu *sync.Mutex, flight *refreshFlight, publish func([]T), fetch func(context.Context) error) cacheSpec {
+func cacheFor[T any](ap *ApiProvider, what, path string, mu *sync.Mutex, flight *refreshFlight, fetched *fetchTime, publish func([]T), fetch func(context.Context) error) cacheSpec {
 	load := func(ctx context.Context) error {
 		mu.Lock()
-		items, expired, ok := loadCacheFile[T](path, ap.cacheTTL, ap.logger)
+		file, ok := loadCacheFile[T](path, ap.logger)
 		if ok {
-			publish(items)
+			publish(file.Items)
+			fetched.set(file.FetchedAt)
 		}
 		mu.Unlock()
 		if !ok {
 			return flight.do(ctx, fetch)
 		}
-		if expired {
+		if fetched.expired(ap.cacheTTL) {
 			ap.spawnBackgroundRefresh(flight, what, fetch)
 		}
 		return nil
 	}
-	return cacheSpec{what: what, path: path, flight: flight, load: load, fetch: fetch}
+	return cacheSpec{what: what, flight: flight, fetched: fetched, load: load, fetch: fetch}
 }
 
 // caches lists the users cache before the channels cache. DM channel names
@@ -167,7 +168,7 @@ func (ap *ApiProvider) revalidateCaches(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if expired, _ := cacheExpired(c.path, ap.cacheTTL); !expired {
+		if !c.fetched.expired(ap.cacheTTL) {
 			continue
 		}
 		ap.logger.Info("Refreshing cache past its TTL", zap.String("cache", c.what), zap.Duration("ttl", ap.cacheTTL))

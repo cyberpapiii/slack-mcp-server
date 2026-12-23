@@ -8,6 +8,7 @@ import (
 
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 )
 
 // Slack-go can keep retrying users.list until its context ends.
@@ -30,7 +31,7 @@ func TestUnitBackgroundRefresh(t *testing.T) {
 		ap := newRevalidateProvider(t, client)
 		ap.ctx, ap.cancel = context.WithCancel(t.Context())
 		defer ap.Close()
-		writeAgedCache(t, ap.usersCachePath, 25*time.Hour)
+		writeCacheFile(ap.usersCachePath, []slack.User{{ID: "X1"}}, time.Now().Add(-25*time.Hour), zap.NewNop())
 		require.NoError(t, ap.usersCacheSpec().load(t.Context()))
 		require.True(t, ap.UsersCacheReady())
 		require.Contains(t, ap.currentUsers().Users, "X1")

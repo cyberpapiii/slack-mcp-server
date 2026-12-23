@@ -1,12 +1,14 @@
 package provider
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -103,59 +105,65 @@ func envDuration(key string, def time.Duration, logger *zap.Logger) time.Duratio
 	return d
 }
 
-// loadCacheFile reads a JSON list from path. ok is false when the file is
-// missing, corrupt or empty, so the caller refetches; expired reports that the
-// file is older than ttl and should be served stale while a refresh runs.
-func loadCacheFile[T any](path string, ttl time.Duration, logger *zap.Logger) (items []T, expired bool, ok bool) {
+// cacheFile is a cache on disk. FetchedAt is when Slack answered, which the
+// file's modification time stops telling once something copies or restores it.
+type cacheFile[T any] struct {
+	FetchedAt time.Time `json:"fetched_at"`
+	Items     []T       `json:"items"`
+}
+
+// loadCacheFile reads a cache file. ok is false when it is missing, corrupt or
+// empty, so the caller refetches. Files from before fetched_at are a bare JSON
+// list, dated by their modification time.
+func loadCacheFile[T any](path string, logger *zap.Logger) (file cacheFile[T], ok bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, false, false
+		return cacheFile[T]{}, false
 	}
-	if err := json.Unmarshal(data, &items); err != nil {
+	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && trimmed[0] == '[' {
+		err = json.Unmarshal(data, &file.Items)
+		if info, statErr := os.Stat(path); statErr == nil {
+			file.FetchedAt = info.ModTime()
+		}
+	} else {
+		err = json.Unmarshal(data, &file)
+	}
+	if err != nil {
 		logger.Warn("Failed to unmarshal cache file, will refetch",
 			zap.String("cache_file", path),
 			zap.Error(err))
-		return nil, false, false
+		return cacheFile[T]{}, false
 	}
-	if len(items) == 0 {
+	if len(file.Items) == 0 {
 		logger.Warn("Cache file contains zero entries, treating as cache miss",
 			zap.String("cache_file", path))
-		return nil, false, false
-	}
-	if expired, age := cacheExpired(path, ttl); expired {
-		logger.Info("Serving stale cache, background refresh starting",
-			zap.Duration("cache_age", age),
-			zap.Duration("ttl", ttl),
-			zap.Int("count", len(items)),
-			zap.String("cache_file", path))
-		return items, true, true
+		return cacheFile[T]{}, false
 	}
 	logger.Info("Loaded cache file",
-		zap.Int("count", len(items)),
+		zap.Int("count", len(file.Items)),
+		zap.Time("fetched_at", file.FetchedAt),
 		zap.String("cache_file", path))
-	return items, false, true
+	return file, true
 }
 
-// cacheExpired reports whether the cache file at path is older than ttl, and
-// its age. The file is rewritten on every successful fetch, so its mtime is
-// the time of the last good fetch. A missing file is expired; a ttl of 0 never
-// expires.
-func cacheExpired(path string, ttl time.Duration) (expired bool, age time.Duration) {
-	if ttl <= 0 {
-		return false, 0
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return true, 0
-	}
-	age = time.Since(info.ModTime())
-	return age > ttl, age
+// fetchTime is when Slack answered with the snapshot in service; zero before
+// there is one.
+type fetchTime struct{ unixNano atomic.Int64 }
+
+func (f *fetchTime) set(at time.Time) { f.unixNano.Store(at.UnixNano()) }
+
+// expired reports whether the snapshot is older than ttl; a ttl of 0 never
+// expires. A time still to come means the clock was wrong once, so it counts
+// as expired too.
+func (f *fetchTime) expired(ttl time.Duration) bool {
+	age := time.Since(time.Unix(0, f.unixNano.Load()))
+	return ttl > 0 && (age > ttl || age < 0)
 }
 
 // writeCacheFile persists items as compact JSON. Failures are logged rather
 // than returned because the in-memory snapshot is already live.
-func writeCacheFile[T any](path string, items []T, logger *zap.Logger) {
-	data, err := json.Marshal(items)
+func writeCacheFile[T any](path string, items []T, fetchedAt time.Time, logger *zap.Logger) {
+	data, err := json.Marshal(cacheFile[T]{FetchedAt: fetchedAt, Items: items})
 	if err != nil {
 		logger.Error("Failed to marshal cache", zap.String("cache_file", path), zap.Error(err))
 		return

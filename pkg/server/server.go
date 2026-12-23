@@ -129,15 +129,27 @@ func (s *MCPServer) startLogger() *zap.Logger {
 
 func (s *MCPServer) ServeSSE(addr string) *server.SSEServer {
 	s.startLogger().Info("Creating SSE server", zap.String("address", addr))
-	return server.NewSSEServer(s.server,
+	httpServer := newHTTPServer()
+	transport := server.NewSSEServer(s.server,
+		server.WithHTTPServer(httpServer),
 		server.WithBaseURL(fmt.Sprintf("http://%s", addr)),
 		server.WithSSEContextFunc(auth.AuthFromRequest),
 	)
+	guarded := s.access.ProtectHTTP(transport, s.logger)
+	mux := http.NewServeMux()
+	mux.Handle(transport.CompleteSsePath(), guarded)
+	mux.Handle(transport.CompleteMessagePath(), guarded)
+	httpServer.Handler = mux
+	return transport
+}
+
+func newHTTPServer() *http.Server {
+	return &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 90 * time.Second}
 }
 
 func (s *MCPServer) ServeHTTP(addr string) *server.StreamableHTTPServer {
 	s.startLogger().Info("Creating HTTP server", zap.String("address", addr))
-	httpServer := &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 90 * time.Second}
+	httpServer := newHTTPServer()
 	transport := server.NewStreamableHTTPServer(s.server,
 		server.WithStreamableHTTPServer(httpServer),
 		server.WithEndpointPath("/mcp"),
@@ -147,6 +159,35 @@ func (s *MCPServer) ServeHTTP(addr string) *server.StreamableHTTPServer {
 	mux.Handle("/mcp", s.access.ProtectHTTP(transport, s.logger))
 	httpServer.Handler = mux
 	return transport
+}
+
+// NetworkServer is what ServeSSE and ServeHTTP build.
+type NetworkServer interface {
+	Start(addr string) error
+	Shutdown(ctx context.Context) error
+}
+
+// shutdownGrace bounds how long a stopping network server waits for the calls
+// in flight.
+const shutdownGrace = 5 * time.Second
+
+// Listen serves srv on addr until it fails or ctx ends. Ending ctx is a clean
+// stop: calls in flight get shutdownGrace to finish.
+func (s *MCPServer) Listen(ctx context.Context, srv NetworkServer, addr string) error {
+	failed := make(chan error, 1)
+	go func() { failed <- srv.Start(addr) }()
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	s.logger.Info("Server stopping")
+	graceCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
+	defer cancel()
+	if err := srv.Shutdown(graceCtx); err != nil {
+		s.logger.Warn("Server stopped with calls still running", zap.Error(err))
+	}
+	return nil
 }
 
 func (s *MCPServer) ServeStdio() error {

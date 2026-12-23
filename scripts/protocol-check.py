@@ -28,14 +28,14 @@ def request(method, params=None, modern=True):
 
 
 @contextlib.contextmanager
-def demo(binary, preset='legacy-full', port=None):
+def demo(binary, preset='legacy-full', port=None, transport='http'):
     with tempfile.TemporaryDirectory() as home:
         env = dict(HOME=home, SLACK_MCP_XOXC_TOKEN='demo', SLACK_MCP_XOXD_TOKEN='demo',
                    SLACK_MCP_LOG_LEVEL='error', SLACK_MCP_TOOL_PRESET=preset)
         if port:
             env.update(SLACK_MCP_HOST='127.0.0.1', SLACK_MCP_PORT=str(port),
                        SLACK_MCP_API_KEY='wire-fixture')
-        cmd = [str(pathlib.Path(binary).resolve()), '--transport', 'http' if port else 'stdio']
+        cmd = [str(pathlib.Path(binary).resolve()), '--transport', transport if port else 'stdio']
         with subprocess.Popen(cmd, cwd=home, env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, bufsize=0) as proc:
             try:
@@ -103,11 +103,13 @@ def catalog(binary, version, preset='legacy-full'):
         return by_name
 
 
-def network(binary):
+@contextlib.contextmanager
+def listening(binary, transport):
+    """A network server that must also stop cleanly when asked to."""
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
-    with demo(binary, port=port) as p:
+    with demo(binary, port=port, transport=transport) as p:
         for _ in range(200):
             assert p.poll() is None
             try:
@@ -115,7 +117,32 @@ def network(binary):
                     break
             except ConnectionRefusedError:
                 time.sleep(.01)
+        yield port
+        p.terminate()
+        assert p.wait(timeout=3) == 0, 'SIGTERM is a clean stop'
 
+
+def refuses_to_start(binary):
+    with tempfile.TemporaryDirectory() as home:
+        for transport, reason in [('carrier-pigeon', b'carrier-pigeon'), ('sse', b'SLACK_MCP_API_KEY')]:
+            # No Slack credentials: the transport must be refused before they are looked for.
+            run = subprocess.run([str(pathlib.Path(binary).resolve()), '--transport', transport],
+                                 cwd=home, env={'HOME': home}, capture_output=True, timeout=5)
+            assert run.returncode == 1 and reason in run.stdout + run.stderr, (transport, run)
+    print('Unknown transport and missing API key refused at once')
+
+
+def sse(binary):
+    with listening(binary, 'sse') as port:
+        for headers, want in [({}, 401), ({'Authorization': 'Bearer wire-fixture'}, 200)]:
+            with contextlib.closing(http.client.HTTPConnection('127.0.0.1', port, timeout=4)) as conn:
+                conn.request('GET', '/sse', headers=headers)
+                assert conn.getresponse().status == want
+    print('SSE auth and clean stop passed')
+
+
+def network(binary):
+    with listening(binary, 'http') as port:
         def post(method, params=None, **extra):
             headers = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream',
                        'MCP-Protocol-Version': MODERN, 'Mcp-Method': method,
@@ -167,6 +194,8 @@ def main(binary, baseline=None):
     for name in ['triage', 'research', 'communication', 'workspace']:
         catalog(binary, MODERN, name)
     network(binary)
+    sse(binary)
+    refuses_to_start(binary)
 
 
 if __name__ == '__main__':

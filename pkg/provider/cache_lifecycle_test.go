@@ -38,14 +38,6 @@ func (c *countingCacheClient) GetConversationsContext(context.Context, *slack.Ge
 	return nil, "", nil
 }
 
-// writeAgedCache writes a one-entry cache file last modified age ago.
-func writeAgedCache(t *testing.T, path string, age time.Duration) {
-	t.Helper()
-	require.NoError(t, os.WriteFile(path, []byte(`[{"id":"X1"}]`), 0o600))
-	then := time.Now().Add(-age)
-	require.NoError(t, os.Chtimes(path, then, then))
-}
-
 func newRevalidateProvider(t *testing.T, client SlackAPI) *ApiProvider {
 	t.Helper()
 	dir := t.TempDir()
@@ -62,21 +54,37 @@ func newRevalidateProvider(t *testing.T, client SlackAPI) *ApiProvider {
 	return ap
 }
 
-func cacheIsExpired(path string, ttl time.Duration) bool {
-	expired, _ := cacheExpired(path, ttl)
-	return expired
+func TestUnitFetchTimeExpired(t *testing.T) {
+	var fetched fetchTime
+	assert.True(t, fetched.expired(24*time.Hour), "a cache never fetched is due")
+	for age, want := range map[time.Duration]bool{time.Hour: false, 25 * time.Hour: true, -time.Hour: true} {
+		fetched.set(time.Now().Add(-age))
+		assert.Equal(t, want, fetched.expired(24*time.Hour), "%s old", age)
+		assert.False(t, fetched.expired(0), "a TTL of 0 means the cache never expires")
+	}
 }
 
-func TestUnitCacheExpired(t *testing.T) {
-	dir := t.TempDir()
-	fresh, old := filepath.Join(dir, "fresh.json"), filepath.Join(dir, "old.json")
-	writeAgedCache(t, fresh, time.Hour)
-	writeAgedCache(t, old, 25*time.Hour)
+// Copying or restoring a cache file gives it a new modification time but not
+// newer contents.
+func TestUnitACopiedCacheFileKeepsItsAge(t *testing.T) {
+	ap := newRevalidateProvider(t, &countingCacheClient{})
+	writeCacheFile(ap.usersCachePath, []slack.User{{ID: "U1"}}, time.Now().Add(-25*time.Hour), zap.NewNop())
+	file, ok := loadCacheFile[slack.User](ap.usersCachePath, zap.NewNop())
+	require.True(t, ok)
+	ap.usersFetched.set(file.FetchedAt)
+	assert.True(t, ap.usersFetched.expired(ap.cacheTTL), "the file was written just now, its data was not")
+}
 
-	assert.False(t, cacheIsExpired(fresh, 24*time.Hour))
-	assert.True(t, cacheIsExpired(old, 24*time.Hour))
-	assert.False(t, cacheIsExpired(old, 0), "a TTL of 0 means the cache never expires")
-	assert.True(t, cacheIsExpired(filepath.Join(dir, "missing.json"), 24*time.Hour), "a cache never written is due")
+// A cache file from before fetched_at is dated by its modification time.
+func TestUnitABareListCacheFileIsDatedByItsModificationTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.json")
+	require.NoError(t, os.WriteFile(path, []byte(`[{"id":"U1"}]`), 0o600))
+	then := time.Now().Add(-25 * time.Hour).Truncate(time.Second)
+	require.NoError(t, os.Chtimes(path, then, then))
+	file, ok := loadCacheFile[slack.User](path, zap.NewNop())
+	require.True(t, ok)
+	assert.Len(t, file.Items, 1)
+	assert.True(t, then.Equal(file.FetchedAt))
 }
 
 // A server that runs for days used to keep the users list it loaded at
@@ -84,14 +92,14 @@ func TestUnitCacheExpired(t *testing.T) {
 func TestUnitRevalidateCachesRefetchesOnlyTheStaleCache(t *testing.T) {
 	client := &countingCacheClient{}
 	ap := newRevalidateProvider(t, client)
-	writeAgedCache(t, ap.usersCachePath, 25*time.Hour)
-	writeAgedCache(t, ap.channelsCachePath, time.Hour)
+	ap.usersFetched.set(time.Now().Add(-25 * time.Hour))
+	ap.channelsFetched.set(time.Now().Add(-time.Hour))
 
 	ap.revalidateCaches(context.Background())
 
 	assert.Equal(t, int32(1), client.users.Load(), "users cache is past its TTL")
 	assert.Equal(t, int32(0), client.channels.Load(), "channels cache is still fresh")
-	assert.False(t, cacheIsExpired(ap.usersCachePath, ap.cacheTTL), "the refetch rewrote the file")
+	assert.False(t, ap.usersFetched.expired(ap.cacheTTL), "the refetch counts as fresh")
 	_, ok := ap.currentUsers().Users["U1"]
 	assert.True(t, ok, "the refetched users are live")
 }
@@ -179,8 +187,8 @@ func TestUnitCacheRevalidationLoopRunsOnATimerAndStopsOnCancel(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client := &countingCacheClient{}
 		ap := newRevalidateProvider(t, client)
-		writeAgedCache(t, ap.usersCachePath, 25*time.Hour)
-		writeAgedCache(t, ap.channelsCachePath, time.Hour)
+		ap.usersFetched.set(time.Now().Add(-25 * time.Hour))
+		ap.channelsFetched.set(time.Now().Add(-time.Hour))
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go ap.runCacheRevalidation(ctx)
@@ -194,7 +202,7 @@ func TestUnitCacheRevalidationLoopRunsOnATimerAndStopsOnCancel(t *testing.T) {
 		assert.Equal(t, int32(1), client.users.Load(), "later ticks should leave a fresh cache alone")
 		cancel()
 		synctest.Wait()
-		writeAgedCache(t, ap.usersCachePath, 25*time.Hour)
+		ap.usersFetched.set(time.Now().Add(-25 * time.Hour))
 		time.Sleep(time.Hour)
 		synctest.Wait()
 		assert.Equal(t, int32(1), client.users.Load(), "cancelled loop refreshed a stale cache")

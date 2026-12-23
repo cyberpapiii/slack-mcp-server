@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/limiter"
@@ -111,17 +112,6 @@ func (ap *ApiProvider) startManagedOAuth(manager *oauthcred.Manager, record oaut
 	client.startManagedOAuthRefresh(ap.ctx)
 }
 
-// managedSlackClient builds a Web API client for a rotated token. Rotated
-// tokens carry no cookies, so the primary HTTP client is shared as-is.
-func (c *MCPSlackClient) managedSlackClient(ctx context.Context, token string) (*slack.Client, *slack.AuthTestResponse, error) {
-	client := slack.New(token, slack.OptionHTTPClient(c.httpClient), slack.OptionAPIURL(c.apiBase()))
-	identity, err := client.AuthTestContext(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	return client, identity, nil
-}
-
 func (c *MCPSlackClient) refreshManagedOAuthOnce(ctx context.Context) error {
 	record, err := c.oauthManager.Current(ctx)
 	if err != nil {
@@ -131,11 +121,14 @@ func (c *MCPSlackClient) refreshManagedOAuthOnce(ctx context.Context) error {
 	if record.Generation == c.oauthGeneration.Load() {
 		return nil
 	}
-	replacement, _, err := c.managedSlackClient(ctx, record.AccessToken)
-	if err != nil {
+	// Whoever stored this record checked its token with auth.test. What they
+	// could not know is which user this server runs as.
+	if err := oauthcred.IdentityOf(&c.authResponse).Match(record.Identity()); err != nil {
 		c.oauthRuntimeState.Store(OAuthStateDegraded)
-		return err
+		return fmt.Errorf("stored OAuth login changed; restart the server to use it: %w", err)
 	}
+	// Rotated tokens carry no cookies, so the primary HTTP client is shared.
+	replacement := slack.New(record.AccessToken, slack.OptionHTTPClient(c.httpClient), slack.OptionAPIURL(c.apiBase()))
 	c.oauthClientMu.Lock()
 	c.slackClient = replacement
 	c.token.Store(record.AccessToken)

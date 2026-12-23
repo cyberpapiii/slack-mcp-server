@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // testEnvironment has an empty Keychain and an auth.test that always answers
@@ -95,6 +96,17 @@ func TestUnitABrowserKeychainFailureDegradesOnlyBesideOAuth(t *testing.T) {
 	creds.XOXP = ""
 	_, err = startProvider(t, creds, env)
 	assert.ErrorContains(t, err, "load browser credential and no OAuth fallback is configured")
+}
+
+func TestUnitABotTokenSetupLeavesTheBrowserCredentialAlone(t *testing.T) {
+	env, store := testEnvironment()
+	store.ReadErr = errors.New("locked")
+	core, logs := observer.New(zap.WarnLevel)
+	ap, err := newFromCredentials(CredentialConfig{XOXB: "xoxb-1", BrowserKeychainAccount: browserAccount}, env, zap.New(core))
+	require.NoError(t, err)
+	t.Cleanup(ap.Close)
+	assert.Equal(t, ModeBot, ap.Mode())
+	assert.Empty(t, logs.All(), "nothing tried to read the browser item")
 }
 
 func TestUnitTheBrowserSessionAttachesBesideOAuthAtStartup(t *testing.T) {

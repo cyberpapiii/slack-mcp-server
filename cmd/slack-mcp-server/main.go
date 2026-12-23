@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
 	"github.com/korotovsky/slack-mcp-server/pkg/handler"
@@ -21,7 +24,11 @@ const (
 	transportUsage = "Transport type (" + transportList + ")"
 )
 
-func main() {
+func main() { os.Exit(run()) }
+
+// run is the whole server. It returns the exit code instead of exiting, so the
+// provider closes and the log is flushed on every way out.
+func run() int {
 	var transport string
 	var enabledToolsFlag string
 	var toolPreset string
@@ -38,24 +45,39 @@ func main() {
 	flag.Parse()
 
 	if checkKeychain || checkKeychainNoUI {
-		os.Exit(runKeychainCheck(checkKeychainNoUI))
+		return runKeychainCheck(checkKeychainNoUI)
 	}
 
 	logger, err := newLogger(transport)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to build logger: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	defer logger.Sync()
+	fail := func(msg string, err error) int {
+		logger.Error(msg, zap.Error(err))
+		return 1
+	}
+
+	access := auth.AccessFromEnv(transport)
+	switch transport {
+	case auth.TransportStdio:
+	case auth.TransportSSE, auth.TransportHTTP:
+		if err := access.RequireAPIKeyOrOptOut(logger); err != nil {
+			return fail("Server error", err)
+		}
+	default:
+		return fail("Invalid transport type", fmt.Errorf("%q is not one of %s", transport, transportList))
+	}
 
 	enabledTools, err := capability.Select(enabledToolsFlag, toolPreset, os.Getenv)
 	if err != nil {
-		fatal(logger, "error in "+capability.EnvEnabledTools+" / "+capability.EnvToolPreset, err)
+		return fail("error in "+capability.EnvEnabledTools+" / "+capability.EnvToolPreset, err)
 	}
 
 	settings, err := handler.SettingsFromEnv(os.Getenv)
 	if err != nil {
-		fatal(logger, "invalid handler configuration", err)
+		return fail("invalid handler configuration", err)
 	}
 	for _, w := range settings.Warnings {
 		logger.Warn(w)
@@ -64,13 +86,12 @@ func main() {
 
 	p, err := provider.New(logger)
 	if err != nil {
-		fatal(logger, "Failed to initialize Slack provider", err)
+		return fail("Failed to initialize Slack provider", err)
 	}
 	defer p.Close()
-	access := auth.AccessFromEnv(transport)
 	s, err := server.NewMCPServer(p, access, logger, enabledTools, settings, server.LogParamsFromEnv(os.Getenv))
 	if err != nil {
-		fatal(logger, "Failed to create the MCP server", err)
+		return fail("Failed to create the MCP server", err)
 	}
 	logStartupAuthStatus(p, logger)
 	warnMissingOAuthScopes(p, enabledTools, logger)
@@ -81,39 +102,39 @@ func main() {
 		logger.Info("Slack MCP Server is still warming up caches, serving immediately")
 	}
 
-	switch transport {
-	case auth.TransportStdio:
-		if err := s.ServeStdio(); err != nil {
-			fatal(logger, "Server error", err)
-		}
-	case auth.TransportSSE, auth.TransportHTTP:
-		if err := access.RequireAPIKeyOrOptOut(logger); err != nil {
-			fatal(logger, "Server error", err)
-		}
-		host, port := listenHostPort()
-		addr := host + ":" + port
-		var srv interface{ Start(string) error }
-		path := ""
-		if transport == auth.TransportSSE {
-			srv = s.ServeSSE(addr)
-			path = "/sse"
-		} else {
-			srv = s.ServeHTTP(addr)
-		}
-		logger.Info(
-			fmt.Sprintf("%s server listening on %s%s", strings.ToUpper(transport), addr, path),
-			zap.String("host", host),
-			zap.String("port", port),
-		)
-		if err := srv.Start(addr); err != nil {
-			fatal(logger, "Server error", err)
-		}
-	default:
-		logger.Fatal("Invalid transport type",
-			zap.String("transport", transport),
-			zap.String("allowed", transportList),
-		)
+	if transport == auth.TransportStdio {
+		err = s.ServeStdio()
+	} else {
+		err = serveNetwork(s, transport, logger)
 	}
+	if err != nil {
+		return fail("Server error", err)
+	}
+	return 0
+}
+
+// serveNetwork serves sse or http until SIGTERM or SIGINT. A second signal
+// kills the process at once.
+func serveNetwork(s *server.MCPServer, transport string, logger *zap.Logger) error {
+	host, port := listenHostPort()
+	addr := host + ":" + port
+	var srv server.NetworkServer
+	path := ""
+	if transport == auth.TransportSSE {
+		srv = s.ServeSSE(addr)
+		path = "/sse"
+	} else {
+		srv = s.ServeHTTP(addr)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	context.AfterFunc(ctx, stop)
+	logger.Info(
+		fmt.Sprintf("%s server listening on %s%s", strings.ToUpper(transport), addr, path),
+		zap.String("host", host),
+		zap.String("port", port),
+	)
+	return s.Listen(ctx, srv, addr)
 }
 
 // logStartupAuthStatus warns when the browser session failed at startup. Only a
@@ -126,10 +147,6 @@ func logStartupAuthStatus(p *provider.ApiProvider, logger *zap.Logger) {
 			zap.String("reason", reason),
 		)
 	}
-}
-
-func fatal(logger *zap.Logger, msg string, err error) {
-	logger.Fatal(msg, zap.Error(err))
 }
 
 // warnMissingOAuthScopes warns when the managed OAuth login was granted fewer

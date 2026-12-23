@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/assert"
@@ -21,30 +20,29 @@ func TestUnitLoadCacheFileTreatsEmptyOrUnreadableFilesAsAMiss(t *testing.T) {
 	for name, content := range map[string]string{
 		"null":    "null",
 		"empty":   "[]",
+		"no list": `{"fetched_at":"2026-01-01T00:00:00Z"}`,
 		"corrupt": `[{"id":`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(dir, name+".json")
 			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-			items, _, ok := loadCacheFile[Channel](path, time.Hour, zap.NewNop())
+			_, ok := loadCacheFile[Channel](path, zap.NewNop())
 			assert.False(t, ok, "the caller must refetch")
-			assert.Empty(t, items)
 		})
 	}
 
 	t.Run("missing", func(t *testing.T) {
-		_, _, ok := loadCacheFile[Channel](filepath.Join(dir, "missing.json"), time.Hour, zap.NewNop())
+		_, ok := loadCacheFile[Channel](filepath.Join(dir, "missing.json"), zap.NewNop())
 		assert.False(t, ok)
 	})
 
 	t.Run("populated", func(t *testing.T) {
 		path := filepath.Join(dir, "good.json")
 		require.NoError(t, os.WriteFile(path, []byte(`[{"id":"C1"}]`), 0o600))
-		items, expired, ok := loadCacheFile[Channel](path, time.Hour, zap.NewNop())
+		file, ok := loadCacheFile[Channel](path, zap.NewNop())
 		require.True(t, ok)
-		assert.False(t, expired)
-		require.Len(t, items, 1)
-		assert.Equal(t, "C1", items[0].ID)
+		require.Len(t, file.Items, 1)
+		assert.Equal(t, "C1", file.Items[0].ID)
 	})
 }
 

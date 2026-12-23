@@ -57,6 +57,7 @@ type ApiProvider struct {
 	usersReady     atomic.Bool
 	usersMu        sync.Mutex
 	usersFlight    refreshFlight
+	usersFetched   fetchTime
 
 	channelsSnapshot          atomic.Pointer[ChannelsCache] // immutable snapshot; atomic load, no copy
 	channelsCachePath         string
@@ -64,6 +65,7 @@ type ApiProvider struct {
 	lastForcedChannelsRefresh time.Time
 	channelsMu                sync.Mutex // lastForcedChannelsRefresh and the load path
 	channelsFlight            refreshFlight
+	channelsFetched           fetchTime
 }
 
 // ProviderIdentity.ActorType values.
@@ -131,16 +133,19 @@ func newFromCredentials(creds CredentialConfig, env environment, logger *zap.Log
 		}
 	}
 
+	// A bot token is served alone, so its setup never touches the browser
+	// credential.
+	useBrowser := browser.configured() && (xoxpToken != "" || creds.XOXB == "")
 	var browserAuth slackcreds.Value
 	var browserLoadErr error
-	if browser.configured() {
+	if useBrowser {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		stop := keychain.WarnWhileWaiting(logger, "browser")
 		browserAuth, browserLoadErr = browser.load(ctx)
 		stop()
 		cancel()
 		if browserLoadErr != nil {
-			if xoxpToken == "" && creds.XOXB == "" {
+			if xoxpToken == "" {
 				return nil, fmt.Errorf("load browser credential and no OAuth fallback is configured: %w", browserLoadErr)
 			}
 			logger.Warn("Browser credential unavailable; continuing with OAuth-only Slack tools until it loads", zap.Error(browserLoadErr))
@@ -154,7 +159,7 @@ func newFromCredentials(creds CredentialConfig, env environment, logger *zap.Log
 		if err != nil {
 			return nil, fmt.Errorf("create auth provider with XOXP token: %w", err)
 		}
-		ap, err := newProvider(authProvider, creds, cache, env, browser.configured(), logger)
+		ap, err := newProvider(authProvider, creds, cache, env, useBrowser, logger)
 		if err != nil {
 			return nil, authFailure("check your Slack tokens", err)
 		}
@@ -188,7 +193,7 @@ func newFromCredentials(creds CredentialConfig, env environment, logger *zap.Log
 		return ap, nil
 	}
 
-	if browser.configured() {
+	if useBrowser {
 		ap, err := newProvider(browserAuth, creds, cache, env, true, logger)
 		if err != nil {
 			if oauthLoadErr != nil {

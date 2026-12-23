@@ -98,7 +98,7 @@ func TestManagedOAuthRefreshReplacesRuntimeClient(t *testing.T) {
 	oldClient := slack.New("old")
 	store := &memoryStore{record: oauthcred.Record{
 		Version: oauthcred.RecordVersion, AccessToken: "old", RefreshToken: "refresh",
-		ExpiresAt: now.Add(time.Minute), Generation: 3,
+		ExpiresAt: now.Add(time.Minute), Generation: 3, TeamID: "T1", UserID: "U1",
 	}}
 	manager := oauthcred.NewManager(store, &hookRefresher{now: now}, noLock)
 	fake := alwaysAnswer(`{"ok":true,"team_id":"T1","user_id":"U1"}`)
@@ -108,12 +108,27 @@ func TestManagedOAuthRefreshReplacesRuntimeClient(t *testing.T) {
 
 	require.NoError(t, c.refreshManagedOAuthOnce(context.Background()))
 	assert.NotSame(t, oldClient, c.standardSlackClient())
-	call := fake.only(t)
-	assert.Equal(t, "auth.test", call.Method)
-	assert.Equal(t, "rotated-access", call.Form.Get("token"), "the replacement client carries the rotated token")
+	assert.Empty(t, fake.recorded(), "the manager already checked the rotated token")
+	_, err := c.standardSlackClient().AuthTestContext(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "rotated-access", fake.only(t).Form.Get("token"), "the replacement client carries the rotated token")
 	assert.Equal(t, "rotated-access", (&WebClient{client: c}).token())
 	assert.Equal(t, uint64(4), c.oauthGeneration.Load())
 	assert.Equal(t, "live", c.oauthRuntimeState.Load())
+}
+
+func TestUnitManagedOAuthRefreshRefusesAnotherUsersLogin(t *testing.T) {
+	store := &memoryStore{record: oauthcred.Record{
+		Version: oauthcred.RecordVersion, AccessToken: "theirs", RefreshToken: "refresh",
+		ExpiresAt: time.Now().Add(time.Hour), Generation: 4, TeamID: "T1", UserID: "U2",
+	}}
+	c := alwaysAnswer(`{"ok":true}`).client(ModeUserOAuth)
+	c.oauthManager = oauthcred.NewManager(store, nil, noLock)
+	before := c.standardSlackClient()
+
+	require.ErrorContains(t, c.refreshManagedOAuthOnce(t.Context()), "restart the server")
+	assert.Same(t, before, c.standardSlackClient())
+	assert.Equal(t, "degraded", c.oauthRuntimeState.Load())
 }
 
 func TestManagedOAuthRefreshIntervalHonorsBoundedRetryAfter(t *testing.T) {
