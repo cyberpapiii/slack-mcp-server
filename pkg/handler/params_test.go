@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -116,6 +117,7 @@ func TestUnitToolsRefuseAMalformedTimestamp(t *testing.T) {
 	saved := NewSavedHandler(nil, pipeline, zap.NewNop(), Settings{})
 	files := &MessageFilesHandler{logger: zap.NewNop()}
 	drafts := &DraftsHandler{}
+	posting := NewPostingHandler(nil, pipeline, zap.NewNop(), Settings{})
 	for name, tc := range map[string]struct {
 		run func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error)
 		arg string
@@ -131,13 +133,27 @@ func TestUnitToolsRefuseAMalformedTimestamp(t *testing.T) {
 		"messages_update":           {files.MessagesUpdate, "timestamp"},
 		"messages_delete":           {files.MessagesDelete, "timestamp"},
 		"drafts_create":             {drafts.Create, "thread_ts"},
+		"conversations_add_message": {posting.ConversationsAddMessageHandler, "thread_ts"},
+		"files_upload":              {files.FilesUpload, "thread_ts"},
+		"messages_schedule":         {files.MessagesSchedule, "thread_ts"},
 	} {
 		args := map[string]any{"channel_id": "C1234567890", tc.arg: "1712345678"}
-		if name == "messages_update" || name == "drafts_create" {
+		switch name {
+		case "messages_update", "drafts_create", "conversations_add_message":
 			args["text"] = "hi"
+		case "files_upload":
+			args["filename"], args["content"] = "a.txt", "hi"
+		case "messages_schedule":
+			args["text"], args["post_at"] = "hi", time.Now().Add(time.Hour).Format(time.RFC3339)
 		}
 		_, err := tc.run(t.Context(), toolRequest(args))
 		assert.EqualError(t, err, tc.arg+" must be a Slack timestamp in format 1234567890.123456", name)
+
+		// Read as absent, a number would post outside the thread or mark the
+		// whole channel read.
+		args[tc.arg] = 1712345678.000001
+		_, err = tc.run(t.Context(), toolRequest(args))
+		assert.ErrorContains(t, err, tc.arg, name)
 	}
 	_, err := history.ConversationsRepliesHandler(t.Context(), toolRequest(map[string]any{"channel_id": "C1234567890"}))
 	assert.EqualError(t, err, "thread_ts is required")

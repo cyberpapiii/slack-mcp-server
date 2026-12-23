@@ -64,15 +64,24 @@ func TestUnitFetchTimeExpired(t *testing.T) {
 	}
 }
 
-// Copying or restoring a cache file gives it a new modification time but not
-// newer contents.
-func TestUnitACopiedCacheFileKeepsItsAge(t *testing.T) {
-	ap := newRevalidateProvider(t, &countingCacheClient{})
-	writeCacheFile(ap.usersCachePath, []slack.User{{ID: "U1"}}, time.Now().Add(-25*time.Hour), zap.NewNop())
-	file, ok := loadCacheFile[slack.User](ap.usersCachePath, zap.NewNop())
-	require.True(t, ok)
-	ap.usersFetched.set(file.FetchedAt)
-	assert.True(t, ap.usersFetched.expired(ap.cacheTTL), "the file was written just now, its data was not")
+// Loading a cache refetches it only when its data is old. Copying or restoring
+// the file gives it a new modification time but not newer contents.
+func TestUnitLoadingACacheRefetchesItByTheAgeOfItsData(t *testing.T) {
+	for age, want := range map[time.Duration]int32{time.Hour: 0, 25 * time.Hour: 1} {
+		synctest.Test(t, func(t *testing.T) {
+			client := &countingCacheClient{}
+			ap := newRevalidateProvider(t, client)
+			fetchedAt := time.Now().Add(-age)
+			writeCacheFile(ap.usersCachePath, []slack.User{{ID: "U1"}}, fetchedAt, zap.NewNop())
+			writeCacheFile(ap.channelsCachePath, []Channel{{ID: "C1"}}, fetchedAt, zap.NewNop())
+			for _, cache := range ap.caches() {
+				require.NoError(t, cache.load(t.Context()))
+			}
+			synctest.Wait()
+			assert.Equal(t, want, client.users.Load(), "users, %s old", age)
+			assert.Equal(t, want, client.channels.Load(), "channels, %s old", age)
+		})
+	}
 }
 
 // A cache file from before fetched_at is dated by its modification time.
@@ -140,6 +149,9 @@ func TestUnitCacheLifecycleWarmsUsersBeforeChannelsThenReportsReady(t *testing.T
 	}
 	assert.Equal(t, []string{"users", "channels"}, client.order)
 	assert.Equal(t, "@one", ap.currentChannels().Channels["D1"].Name, "DM names map from the users fetched first")
+	for _, cache := range ap.caches() {
+		assert.False(t, cache.fetched.expired(ap.cacheTTL), "%s were just fetched", cache.what)
+	}
 }
 
 func TestUnitCachedDMUsesCurrentPeerName(t *testing.T) {

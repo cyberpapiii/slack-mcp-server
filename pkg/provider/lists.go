@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/korotovsky/slack-mcp-server/pkg/limiter"
 	"github.com/korotovsky/slack-mcp-server/pkg/slackhttp"
 )
 
@@ -252,11 +253,15 @@ func (c *ListsClient) call(ctx context.Context, method string, requestBody any, 
 	if err != nil {
 		return fmt.Errorf("encode %s request: %w", method, err)
 	}
-	body, err := c.web.post(ctx, slackhttp.Request{
-		URL:    slackhttp.SlackAPIBase() + method,
-		Bearer: true,
-		JSON:   encoded,
-		Header: http.Header{"Content-Type": {"application/json; charset=utf-8"}},
+	// Paced retries the reads, which have a row in the pacing table, and sends
+	// a write once.
+	body, err := limiter.Paced(ctx, c.web.client.pacing, method, nil, func() ([]byte, error) {
+		return c.web.post(ctx, slackhttp.Request{
+			URL:    slackhttp.SlackAPIBase() + method,
+			Bearer: true,
+			JSON:   encoded,
+			Header: http.Header{"Content-Type": {"application/json; charset=utf-8"}},
+		})
 	})
 	if err != nil {
 		return fmt.Errorf("call %s: %w", method, err)

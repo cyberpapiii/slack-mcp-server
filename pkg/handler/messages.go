@@ -443,8 +443,9 @@ func (p MessagePipeline) newUserResolver(ctx context.Context) *userResolver {
 // Without it a page whose authors are outside the users cache — Slack Connect
 // guests, members who joined since the last sync — costs one sequential round
 // trip and one full snapshot rebuild each. After a batch that worked, a user
-// it did not return is not asked for again; after a failed batch resolve
-// falls back to at most four individual lookups before displaying IDs.
+// it did not return is not asked for again, nor is anyone after a rate limit;
+// after another failure resolve falls back to at most four individual lookups
+// before displaying IDs.
 func (r *userResolver) prefetch(userIDs []string) {
 	dir := r.source.Directory()
 	var missing []string
@@ -461,7 +462,8 @@ func (r *userResolver) prefetch(userIDs []string) {
 	if len(missing) == 0 {
 		return
 	}
-	if err := r.source.PatchUsers(r.ctx, missing); err != nil {
+	var limited *slack.RateLimitedError
+	if err := r.source.PatchUsers(r.ctx, missing); err != nil && !errors.As(err, &limited) {
 		r.logger.Debug("Batched users.info failed; resolving authors one by one", zap.Int("users", len(missing)), zap.Error(err))
 		return
 	}

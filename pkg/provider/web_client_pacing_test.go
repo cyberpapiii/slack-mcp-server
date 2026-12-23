@@ -70,7 +70,8 @@ func TestUnitEveryReadHasAPacingRow(t *testing.T) {
 			"saved":                   func() error { _, err := api.SavedList(ctx, "saved", 5, ""); return err },
 			"drafts":                  func() error { _, err := ap.Drafts().ListDrafts(ctx, "", 5); return err },
 			"stars":                   func() error { _, err := ap.client.starredChannelIDs(ctx); return err },
-			"users info":              func() error { _, err := api.GetUsersInfoContext(ctx, "U1"); return err },
+			"lists item":              func() error { _, err := ap.Lists().GetItem(ctx, "F1", "Rec1"); return err },
+			"lists items":             func() error { _, err := ap.Lists().ListItems(ctx, ListItemsRequest{ListID: "F1"}); return err },
 			"GetCanvasContentContext": func() error { _, err := web.GetCanvasContentContext(ctx, "F1", "markdown"); return err },
 			"LookupCanvasSectionsContext": func() error {
 				_, err := web.LookupCanvasSectionsContext(ctx, slack.LookupCanvasSectionsParams{CanvasID: "F1"})
@@ -117,6 +118,7 @@ func TestUnitWritesAreNotRetried(t *testing.T) {
 	api, ctx := ap.Slack(), t.Context()
 	for name, write := range map[string]func() error{
 		"activity.markRead": func() error { return api.ActivityMarkRead(ctx, "thread_v2", "1.2", "k") },
+		"slackLists.update": func() error { return ap.Lists().UpdateList(ctx, UpdateListRequest{ID: "F1", Name: "n"}) },
 		"saved.delete":      func() error { return api.SavedDelete(ctx, SavedRef{Type: "message", ID: "C1", Ts: "1.2"}) },
 		"chat.postMessage": func() error {
 			_, _, err := ap.WebAPI().PostMessageContext(ctx, "C1", slack.MsgOptionText("hi", false))

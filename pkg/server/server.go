@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
@@ -30,6 +31,9 @@ type MCPServer struct {
 	cacheTools     []server.ServerTool
 	resources      []server.ServerResource
 	cacheToolsOnce sync.Once
+
+	// running counts the tool calls being handled.
+	running atomic.Int64
 }
 
 // LogParamsFromEnv reads SLACK_MCP_LOG_PARAMS: "debug" logs argument counts only.
@@ -46,16 +50,18 @@ func NewMCPServer(provider *provider.ApiProvider, access auth.Access, logger *za
 		return nil, fmt.Errorf("parse workspace from URL: %w", err)
 	}
 
+	ms := &MCPServer{access: access, logger: logger}
 	serverOpts := append([]server.ServerOption{
 		server.WithLogging(),
 		server.WithToolCapabilities(true),
 		server.WithResourceCapabilities(false, true),
 		server.WithCacheHints(0, mcp.CacheScopePrivate),
+		server.WithToolHandlerMiddleware(ms.countRunning),
 		server.WithResourceHandlerMiddleware(access.ResourceMiddleware(logger)),
 	}, toolHandlerOptions(access, logger, logParams)...)
 	s := server.NewMCPServer("Slack MCP Server", version.Version, serverOpts...)
 
-	ms := &MCPServer{server: s, access: access, logger: logger}
+	ms.server = s
 	availability := handler.NewAvailability(enabledTools, provider)
 	families := buildHandlers(ws, provider, logger, availability, settings)
 	for _, def := range families.tools {
@@ -127,7 +133,27 @@ func (s *MCPServer) startLogger() *zap.Logger {
 	)
 }
 
-func (s *MCPServer) ServeSSE(addr string) *server.SSEServer {
+// sseServer waits for running tool calls before it shuts down: mcp-go closes
+// the streams first, which cancels every call they carry. A streamable HTTP
+// call needs no help, its request stays open until it ends.
+type sseServer struct {
+	*server.SSEServer
+	running *atomic.Int64
+}
+
+func (s sseServer) Shutdown(ctx context.Context) error {
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for s.running.Load() > 0 && ctx.Err() == nil {
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+		}
+	}
+	return s.SSEServer.Shutdown(ctx)
+}
+
+func (s *MCPServer) ServeSSE(addr string) NetworkServer {
 	s.startLogger().Info("Creating SSE server", zap.String("address", addr))
 	httpServer := newHTTPServer()
 	transport := server.NewSSEServer(s.server,
@@ -140,7 +166,7 @@ func (s *MCPServer) ServeSSE(addr string) *server.SSEServer {
 	mux.Handle(transport.CompleteSsePath(), guarded)
 	mux.Handle(transport.CompleteMessagePath(), guarded)
 	httpServer.Handler = mux
-	return transport
+	return sseServer{transport, &s.running}
 }
 
 func newHTTPServer() *http.Server {
@@ -159,6 +185,14 @@ func (s *MCPServer) ServeHTTP(addr string) *server.StreamableHTTPServer {
 	mux.Handle("/mcp", s.access.ProtectHTTP(transport, s.logger))
 	httpServer.Handler = mux
 	return transport
+}
+
+func (s *MCPServer) countRunning(next server.ToolHandlerFunc) server.ToolHandlerFunc {
+	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		s.running.Add(1)
+		defer s.running.Add(-1)
+		return next(ctx, request)
+	}
 }
 
 // NetworkServer is what ServeSSE and ServeHTTP build.

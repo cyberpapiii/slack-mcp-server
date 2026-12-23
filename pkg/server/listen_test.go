@@ -10,6 +10,7 @@ import (
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
 	"github.com/korotovsky/slack-mcp-server/pkg/server/auth"
+	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -81,4 +82,28 @@ func TestUnitListenReportsAnAddressInUse(t *testing.T) {
 	defer l.Close()
 	s := newDemoServer(t, []string{capability.SlackAuthStatus})
 	assert.Error(t, s.Listen(t.Context(), s.ServeSSE(l.Addr().String()), l.Addr().String()))
+}
+
+// mcp-go cancels an sse call when its stream closes. A stop during a post must
+// not leave the message sent and its caller told nothing.
+func TestUnitSSEShutdownWaitsForARunningCall(t *testing.T) {
+	s := newDemoServer(t, nil)
+	started, release := make(chan struct{}), make(chan struct{})
+	s.server.AddTool(mcp.NewTool("slow"), func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		close(started)
+		<-release
+		return mcp.NewToolResultText("done"), nil
+	})
+	go s.server.HandleMessage(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow"}}`))
+	<-started
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- s.ServeSSE("127.0.0.1:0").Shutdown(t.Context()) }()
+	select {
+	case <-stopped:
+		t.Fatal("stopped with a call running")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	assert.NoError(t, <-stopped)
 }

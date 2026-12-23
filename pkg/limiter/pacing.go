@@ -83,11 +83,12 @@ var reads = map[string]policy{
 	"emoji.list":                  {},
 	"files.info":                  {},
 	"files.list":                  {},
+	"slackLists.items.info":       {},
+	"slackLists.items.list":       {},
 	"stars.list":                  {},
 	"usergroups.list":             {},
 	"usergroups.users.list":       {},
 	"users.conversations":         {},
-	"users.info":                  {},
 	"users.profile.get":           {},
 }
 

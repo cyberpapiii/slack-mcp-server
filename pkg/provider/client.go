@@ -162,8 +162,9 @@ func (c *MCPSlackClient) GetUsersContext(ctx context.Context, options ...slack.G
 	return c.standardSlackClient().GetUsersContext(ctx, options...)
 }
 
+// GetUsersInfoContext gives up on its first rate limit, unlike the other
+// reads: it mostly fetches names for messages already in hand, which are
+// better shown with IDs now than with names in a minute.
 func (c *MCPSlackClient) GetUsersInfoContext(ctx context.Context, users ...string) (*[]slack.User, error) {
-	return limiter.Paced(ctx, c.pacing, "users.info", nil, func() (*[]slack.User, error) {
-		return c.standardSlackClient().GetUsersInfoContext(ctx, users...)
-	})
+	return c.standardSlackClient().GetUsersInfoContext(ctx, users...)
 }

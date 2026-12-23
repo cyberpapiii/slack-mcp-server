@@ -37,7 +37,7 @@ If you have npm installed, this is the fastest way to get started with `slack-mc
 Open your `claude_desktop_config.json` and add the mcp server to the list of `mcpServers`:
 
 > [!WARNING]  
-> If you are using Enterprise Slack, you may set the `SLACK_MCP_USER_AGENT` environment variable to match the User-Agent string of the browser you extracted `xoxc` and `xoxd` from, and enable `SLACK_MCP_CUSTOM_TLS` so the custom TLS handshake looks like a real browser's. Some environments with higher security policies require this for the server to work properly.
+> If you are using Enterprise Slack, you may set the `SLACK_MCP_USER_AGENT` environment variable to match the User-Agent string of the browser you extracted `xoxc` and `xoxd` from, and set `SLACK_MCP_CUSTOM_TLS=true` so the custom TLS handshake looks like a real browser's. Some environments with higher security policies require this for the server to work properly.
 
 **Option 1: Using XOXP Token**
 ``` json

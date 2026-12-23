@@ -92,8 +92,24 @@ func checkTimestamp(name, value string) error {
 	return nil
 }
 
+// timestampArgument reads a timestamp argument, "" when it is absent. A number
+// is refused: read as absent, it would post outside the thread it names.
+func timestampArgument(request mcp.CallToolRequest, name string) (string, error) {
+	switch value := request.GetArguments()[name].(type) {
+	case nil:
+		return "", nil
+	case string:
+		return strings.TrimSpace(value), nil
+	default:
+		return "", invalidArguments(name + " must be a string holding a Slack timestamp in format 1234567890.123456")
+	}
+}
+
 func requiredTimestamp(request mcp.CallToolRequest, name string) (string, error) {
-	value := strings.TrimSpace(request.GetString(name, ""))
+	value, err := timestampArgument(request, name)
+	if err != nil {
+		return "", err
+	}
 	if value == "" {
 		return "", invalidArguments(name + " is required")
 	}
@@ -102,9 +118,9 @@ func requiredTimestamp(request mcp.CallToolRequest, name string) (string, error)
 
 // optionalTimestamp reads a timestamp argument that may be missing or empty.
 func optionalTimestamp(request mcp.CallToolRequest, name string) (string, error) {
-	value := strings.TrimSpace(request.GetString(name, ""))
-	if value == "" {
-		return "", nil
+	value, err := timestampArgument(request, name)
+	if err != nil || value == "" {
+		return "", err
 	}
 	return value, checkTimestamp(name, value)
 }
