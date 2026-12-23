@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -33,8 +34,11 @@ func pacedProvider(fake *fakeSlack) *ApiProvider {
 // shows up here as a read that gives up on its first rate limit.
 func TestUnitEveryReadHasAPacingRow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex // the edge channel sources run at once
 		attempts := map[string]int{}
 		ap := pacedProvider(newFakeSlack(func(call slackCall) *http.Response {
+			mu.Lock()
+			defer mu.Unlock()
 			attempts[call.Method]++
 			if attempts[call.Method] <= limiter.Retries {
 				return respondRateLimited("1")
