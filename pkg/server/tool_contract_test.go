@@ -6,6 +6,7 @@ import (
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
 	"github.com/korotovsky/slack-mcp-server/pkg/handler"
 	"github.com/korotovsky/slack-mcp-server/pkg/provider"
+	"github.com/korotovsky/slack-mcp-server/pkg/server/auth"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,7 +26,8 @@ func newDemoServer(t *testing.T, enabled []string) *MCPServer {
 	require.NoError(t, err)
 	require.Equal(t, provider.ModeDemo, api.Mode())
 	t.Cleanup(api.Close)
-	srv := NewMCPServer(api, "stdio", zap.NewNop(), enabled, handler.Settings{}, false)
+	srv, err := NewMCPServer(api, auth.AccessFromEnv(auth.TransportStdio), zap.NewNop(), enabled, handler.Settings{}, false)
+	require.NoError(t, err)
 	api.SkipCache()
 	return srv
 }

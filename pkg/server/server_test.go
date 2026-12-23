@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/handler"
+	"github.com/korotovsky/slack-mcp-server/pkg/server/auth"
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -144,7 +145,7 @@ func TestErrorRecoveryMiddleware(t *testing.T) {
 
 	t.Run("production stack turns a panic into an isError tool result", func(t *testing.T) {
 		c := setupMCPClientServer(t,
-			toolHandlerOptions("stdio", logger, false),
+			toolHandlerOptions(auth.AccessFromEnv(auth.TransportStdio), logger, false),
 			func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				panic("nil map write in handler")
 			},
@@ -165,7 +166,7 @@ func TestErrorRecoveryMiddleware(t *testing.T) {
 
 	t.Run("production stack preserves ToolError code and retryable", func(t *testing.T) {
 		c := setupMCPClientServer(t,
-			toolHandlerOptions("stdio", logger, false),
+			toolHandlerOptions(auth.AccessFromEnv(auth.TransportStdio), logger, false),
 			func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				return nil, &handler.ToolError{Code: "rate_limited", Message: "slow down", Retryable: true, RetryAfter: 3 * time.Second}
 			},

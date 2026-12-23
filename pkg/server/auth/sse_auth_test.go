@@ -86,7 +86,7 @@ func TestUnitRequireAPIKeyOrOptOut(t *testing.T) {
 			core, logs := observer.New(zapcore.DebugLevel)
 			logger := zap.New(core)
 
-			err := RequireAPIKeyOrOptOut(logger)
+			err := AccessFromEnv(TransportHTTP).RequireAPIKeyOrOptOut(logger)
 
 			if tt.wantErr {
 				require.Error(t, err)

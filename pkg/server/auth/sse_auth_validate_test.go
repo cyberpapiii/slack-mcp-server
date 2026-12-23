@@ -37,7 +37,7 @@ func TestUnitToolAccess(t *testing.T) {
 			t.Setenv("SLACK_MCP_SSE_API_KEY", tc.legacy)
 			t.Setenv("SLACK_MCP_ALLOW_UNAUTHENTICATED", tc.optOut)
 			called := false
-			guarded := BuildMiddleware(tc.transport, zap.NewNop())(func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			guarded := AccessFromEnv(tc.transport).ToolMiddleware(zap.NewNop())(func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				called = true
 				return nil, nil
 			})
@@ -62,7 +62,7 @@ func TestUnitFailedAuthLogsOnce(t *testing.T) {
 
 	next := func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) { return nil, nil }
 	ctx := withToken("Bearer wrong")
-	_, err := BuildMiddleware("sse", logger)(next)(ctx, mcp.CallToolRequest{})
+	_, err := AccessFromEnv("sse").ToolMiddleware(logger)(next)(ctx, mcp.CallToolRequest{})
 	require.EqualError(t, err, "unauthorized")
 
 	var warns, errs int
@@ -79,18 +79,52 @@ func TestUnitFailedAuthLogsOnce(t *testing.T) {
 	assert.Equal(t, "Invalid auth token provided", logs.FilterLevelExact(zapcore.WarnLevel).All()[0].Message, "the deprecated-key warning stays at startup, not per request")
 }
 
+// The HTTP endpoint checks the key itself, before discovery and sessions.
+func TestUnitHTTPEndpointAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, optOut, header, origin string
+		want                              int
+	}{
+		{"no key configured", "", "", "", "", http.StatusUnauthorized},
+		{"explicit opt out", "", "true", "", "", http.StatusOK},
+		{"missing token", "secret", "", "", "", http.StatusUnauthorized},
+		{"wrong token", "secret", "", "Bearer wrong", "", http.StatusUnauthorized},
+		{"bearer", "secret", "", "Bearer secret", "", http.StatusOK},
+		{"browser origin with the key", "secret", "", "Bearer secret", "https://example.invalid", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SLACK_MCP_API_KEY", tc.key)
+			t.Setenv("SLACK_MCP_SSE_API_KEY", "")
+			t.Setenv("SLACK_MCP_ALLOW_UNAUTHENTICATED", tc.optOut)
+			guarded := AccessFromEnv(TransportHTTP).ProtectHTTP(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), zap.NewNop())
+			request := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+			if tc.header != "" {
+				request.Header.Set("Authorization", tc.header)
+			}
+			if tc.origin != "" {
+				request.Header.Set("Origin", tc.origin)
+			}
+			response := httptest.NewRecorder()
+			guarded.ServeHTTP(response, request)
+			assert.Equal(t, tc.want, response.Code)
+			if tc.want == http.StatusUnauthorized {
+				assert.Contains(t, response.Header().Get("WWW-Authenticate"), "Bearer")
+			}
+		})
+	}
+}
+
 func withToken(header string) context.Context {
 	req := httptest.NewRequest(http.MethodPost, "/", nil)
 	req.Header.Set("Authorization", header)
 	return AuthFromRequest(req.Context(), req)
 }
 
-// The key is read when the middleware is built, not on every request.
-func TestUnitMiddlewareReadsTheKeyOnce(t *testing.T) {
+func TestUnitAccessReadsTheKeyOnce(t *testing.T) {
 	t.Setenv("SLACK_MCP_API_KEY", "my-secret")
 	t.Setenv("SLACK_MCP_ALLOW_UNAUTHENTICATED", "")
 	next := func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) { return nil, nil }
-	guarded := BuildMiddleware("http", zap.NewNop())(next)
+	guarded := AccessFromEnv("http").ToolMiddleware(zap.NewNop())(next)
 
 	t.Setenv("SLACK_MCP_API_KEY", "changed")
 	_, err := guarded(withToken("Bearer my-secret"), mcp.CallToolRequest{})

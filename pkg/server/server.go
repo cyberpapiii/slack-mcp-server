@@ -22,6 +22,7 @@ import (
 
 type MCPServer struct {
 	server *server.MCPServer
+	access auth.Access
 	logger *zap.Logger
 
 	// cacheTools register once the users and channels caches are warm, with
@@ -39,26 +40,22 @@ func LogParamsFromEnv(getenv func(string) string) bool {
 // NewMCPServer registers every enabled tool whose credential requirement the
 // provider meets. Tools the capability table marks CacheReady wait for
 // RegisterCacheDependentTools.
-func NewMCPServer(provider *provider.ApiProvider, transport string, logger *zap.Logger, enabledTools []string, settings handler.Settings, logParams bool) *MCPServer {
+func NewMCPServer(provider *provider.ApiProvider, access auth.Access, logger *zap.Logger, enabledTools []string, settings handler.Settings, logParams bool) (*MCPServer, error) {
+	ws, err := workspaceName(provider.WorkspaceURL())
+	if err != nil {
+		return nil, fmt.Errorf("parse workspace from URL: %w", err)
+	}
+
 	serverOpts := append([]server.ServerOption{
 		server.WithLogging(),
 		server.WithToolCapabilities(true),
 		server.WithResourceCapabilities(false, true),
 		server.WithCacheHints(0, mcp.CacheScopePrivate),
-		server.WithResourceHandlerMiddleware(auth.BuildResourceMiddleware(transport, logger)),
-	}, toolHandlerOptions(transport, logger, logParams)...)
+		server.WithResourceHandlerMiddleware(access.ResourceMiddleware(logger)),
+	}, toolHandlerOptions(access, logger, logParams)...)
 	s := server.NewMCPServer("Slack MCP Server", version.Version, serverOpts...)
 
-	ws, err := workspaceName(provider.WorkspaceURL())
-	if err != nil {
-		logger.Fatal("Failed to parse workspace from URL",
-			zap.String("context", "console"),
-			zap.String("url", provider.WorkspaceURL()),
-			zap.Error(err),
-		)
-	}
-
-	ms := &MCPServer{server: s, logger: logger}
+	ms := &MCPServer{server: s, access: access, logger: logger}
 	availability := handler.NewAvailability(enabledTools, provider)
 	families := buildHandlers(ws, provider, logger, availability, settings)
 	for _, def := range families.tools {
@@ -81,7 +78,7 @@ func NewMCPServer(provider *provider.ApiProvider, transport string, logger *zap.
 		s.AddTool(tool, run)
 	}
 	ms.resources = families.resources
-	return ms
+	return ms, nil
 }
 
 // workspaceName is the workspace's subdomain in its Slack URL
@@ -118,9 +115,7 @@ func (s *MCPServer) RegisterCacheDependentTools() {
 	s.cacheToolsOnce.Do(func() {
 		s.server.AddTools(s.cacheTools...)
 		s.server.AddResources(s.resources...)
-		s.logger.Info("Cache-dependent tools and resources registered",
-			zap.String("context", "console"),
-		)
+		s.logger.Info("Cache-dependent tools and resources registered")
 	})
 }
 
@@ -133,10 +128,7 @@ func (s *MCPServer) startLogger() *zap.Logger {
 }
 
 func (s *MCPServer) ServeSSE(addr string) *server.SSEServer {
-	s.startLogger().Info("Creating SSE server",
-		zap.String("context", "console"),
-		zap.String("address", addr),
-	)
+	s.startLogger().Info("Creating SSE server", zap.String("address", addr))
 	return server.NewSSEServer(s.server,
 		server.WithBaseURL(fmt.Sprintf("http://%s", addr)),
 		server.WithSSEContextFunc(auth.AuthFromRequest),
@@ -144,10 +136,7 @@ func (s *MCPServer) ServeSSE(addr string) *server.SSEServer {
 }
 
 func (s *MCPServer) ServeHTTP(addr string) *server.StreamableHTTPServer {
-	s.startLogger().Info("Creating HTTP server",
-		zap.String("context", "console"),
-		zap.String("address", addr),
-	)
+	s.startLogger().Info("Creating HTTP server", zap.String("address", addr))
 	httpServer := &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 90 * time.Second}
 	transport := server.NewStreamableHTTPServer(s.server,
 		server.WithStreamableHTTPServer(httpServer),
@@ -155,7 +144,7 @@ func (s *MCPServer) ServeHTTP(addr string) *server.StreamableHTTPServer {
 		server.WithHTTPContextFunc(auth.AuthFromRequest),
 	)
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", auth.ProtectHTTP(transport, s.logger))
+	mux.Handle("/mcp", s.access.ProtectHTTP(transport, s.logger))
 	httpServer.Handler = mux
 	return transport
 }
@@ -173,9 +162,6 @@ func stdioExitErr(logger *zap.Logger, err error) error {
 	if errors.Is(err, context.Canceled) {
 		logger.Info("STDIO server stopped by signal")
 		return nil
-	}
-	if err != nil {
-		logger.Error("STDIO server error", zap.Error(err))
 	}
 	return err
 }

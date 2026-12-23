@@ -58,7 +58,7 @@ func main() {
 		fatal(logger, "invalid handler configuration", err)
 	}
 	for _, w := range settings.Warnings {
-		logger.Warn(w, zap.String("context", "console"))
+		logger.Warn(w)
 	}
 	warnRemovedGateVars(logger)
 
@@ -67,16 +67,18 @@ func main() {
 		fatal(logger, "Failed to initialize Slack provider", err)
 	}
 	defer p.Close()
-	s := server.NewMCPServer(p, transport, logger, enabledTools, settings, server.LogParamsFromEnv(os.Getenv))
+	access := auth.AccessFromEnv(transport)
+	s, err := server.NewMCPServer(p, access, logger, enabledTools, settings, server.LogParamsFromEnv(os.Getenv))
+	if err != nil {
+		fatal(logger, "Failed to create the MCP server", err)
+	}
 	logStartupAuthStatus(p, logger)
 	warnMissingOAuthScopes(p, enabledTools, logger)
 
 	p.StartCaches(noCache, s.RegisterCacheDependentTools)
 
 	if ready, _ := p.IsReady(); !ready {
-		logger.Info("Slack MCP Server is still warming up caches, serving immediately",
-			zap.String("context", "console"),
-		)
+		logger.Info("Slack MCP Server is still warming up caches, serving immediately")
 	}
 
 	switch transport {
@@ -85,7 +87,7 @@ func main() {
 			fatal(logger, "Server error", err)
 		}
 	case auth.TransportSSE, auth.TransportHTTP:
-		if err := auth.RequireAPIKeyOrOptOut(logger); err != nil {
+		if err := access.RequireAPIKeyOrOptOut(logger); err != nil {
 			fatal(logger, "Server error", err)
 		}
 		host, port := listenHostPort()
@@ -100,7 +102,6 @@ func main() {
 		}
 		logger.Info(
 			fmt.Sprintf("%s server listening on %s%s", strings.ToUpper(transport), addr, path),
-			zap.String("context", "console"),
 			zap.String("host", host),
 			zap.String("port", port),
 		)
@@ -109,7 +110,6 @@ func main() {
 		}
 	default:
 		logger.Fatal("Invalid transport type",
-			zap.String("context", "console"),
 			zap.String("transport", transport),
 			zap.String("allowed", transportList),
 		)
@@ -122,7 +122,6 @@ func main() {
 func logStartupAuthStatus(p *provider.ApiProvider, logger *zap.Logger) {
 	if reason := p.BrowserDegradedReason(); reason != "" && !p.BrowserFeaturesAvailable() {
 		logger.Warn("Browser session auth degraded: browser-session tools fail until the browser credential works again; the server retries every "+provider.BrowserReprobeEvery(),
-			zap.String("context", "console"),
 			zap.Strings("tools", capability.BrowserNames()),
 			zap.String("reason", reason),
 		)
@@ -130,7 +129,7 @@ func logStartupAuthStatus(p *provider.ApiProvider, logger *zap.Logger) {
 }
 
 func fatal(logger *zap.Logger, msg string, err error) {
-	logger.Fatal(msg, zap.String("context", "console"), zap.Error(err))
+	logger.Fatal(msg, zap.Error(err))
 }
 
 // warnMissingOAuthScopes warns when the managed OAuth login was granted fewer
@@ -143,7 +142,6 @@ func warnMissingOAuthScopes(p *provider.ApiProvider, enabled []string, logger *z
 	}
 	if missing := missingOAuthScopes(p, enabled, granted); len(missing) > 0 {
 		logger.Warn("The stored OAuth login lacks scopes enabled tools need; run slack-mcp-auth login --replace with the same SLACK_MCP_ENABLED_TOOLS, then restart",
-			zap.String("context", "console"),
 			zap.Strings("missing_scopes", missing),
 		)
 	}
@@ -172,9 +170,7 @@ func warnRemovedGateVars(logger *zap.Logger) {
 		if slices.Contains(capability.ChannelAllowlists(), name) {
 			continue
 		}
-		logger.Warn(name+" is ignored; tools are enabled only via SLACK_MCP_ENABLED_TOOLS or SLACK_MCP_TOOL_PRESET",
-			zap.String("context", "console"),
-		)
+		logger.Warn(name + " is ignored; tools are enabled only via SLACK_MCP_ENABLED_TOOLS or SLACK_MCP_TOOL_PRESET")
 	}
 }
 
