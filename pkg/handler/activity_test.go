@@ -1,12 +1,13 @@
 package handler
 
 import (
+	"context"
 	"strings"
 	"testing"
 
-	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 )
 
 const activityItemsHeader = "Type,Channel,MsgID,ThreadTs,UnreadCount,FeedTs,Key"
@@ -55,7 +56,7 @@ func TestUnitRenderActivityItems(t *testing.T) {
 	})
 
 	t.Run("partial meta lands between legend and header", func(t *testing.T) {
-		res, err := itemRows(activityFixtureItems(), activityFixtureChannelName, SlackResultMeta("", true, "2 activity threads could not be fetched"))
+		res, err := itemRows(activityFixtureItems(), activityFixtureChannelName, SlackResultMeta("", "2 activity threads could not be fetched"))
 		require.NoError(t, err)
 		lines := strings.Split(csvResultBody(t, res), "\n")
 		assert.Equal(t, "#channels: C092WJP9Z38=#wg-maas-internal", lines[0])
@@ -81,8 +82,10 @@ func TestUnitChannelsLegend(t *testing.T) {
 
 func TestUnitActivityLimitStaysWithinWhatSlackAccepts(t *testing.T) {
 	for given, want := range map[int]int{10: 10, 50: 50, 51: 50, 100: 50, 0: 30} {
-		req := mcp.CallToolRequest{}
-		req.Params.Arguments = map[string]any{"limit": given}
-		assert.Equal(t, want, pageLimit(req, 30, activityFeedMaxLimit), "limit %d", given)
+		api := &fakeActivity{}
+		handler := NewActivityHandler(api, (&fakeSlack{}).pipeline(), zap.NewNop(), Settings{})
+		_, err := handler.ActivityUnreadsHandler(context.Background(), toolRequest(map[string]any{"limit": given}))
+		require.NoError(t, err)
+		assert.Equal(t, want, api.feedLimit, "limit %d", given)
 	}
 }

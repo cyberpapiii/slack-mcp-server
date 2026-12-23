@@ -67,7 +67,7 @@ func TestUnitSortChannelsPopularityPaginatesInSortedOrder(t *testing.T) {
 		{ID: "C03", MemberCount: 50},
 		{ID: "C04", MemberCount: 9},
 	}
-	sortChannels(channels, "popularity")
+	sortChannels(channels)
 	assert.Equal(t, []string{"C02", "C03", "C04", "C01"}, channelIDs(channels), "members desc, ties by ID")
 
 	page1, cursor, err := paginateChannels(channels, "", 2)
@@ -85,7 +85,7 @@ func TestUnitChannelsCSVCursorLineAndHeader(t *testing.T) {
 		{ID: "C02", Name: "#random", MemberCount: 3},
 	}
 
-	result, err := csvResult("", SlackResultMeta("page-2", false, ""), &rows)
+	result, err := csvResult("", SlackResultMeta("page-2"), &rows)
 	require.NoError(t, err)
 	assert.Nil(t, result.StructuredContent)
 	lines := strings.Split(ResultText(result), "\n")

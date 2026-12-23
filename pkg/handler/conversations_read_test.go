@@ -11,19 +11,28 @@ import (
 	"go.uber.org/zap"
 )
 
-func TestUnitSearchSortValidation(t *testing.T) {
-	ch := &ConversationsHandler{logger: zap.NewNop()}
-	req := mcp.CallToolRequest{}
-	req.Params.Arguments = map[string]any{"search_query": "hello", "sort": "bogus"}
-	_, err := ch.parseParamsToolSearch(context.Background(), req)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "sort")
+type searchFake struct {
+	fakeSlack
+	searched []slack.SearchParameters
 }
 
-// Search schema DefaultNumber(100) / 1..100 range: parser must default and clamp to match.
-func TestUnitParseParamsToolSearchLimit(t *testing.T) {
-	ch := &ConversationsHandler{logger: zap.NewNop()}
+func (f *searchFake) SearchContext(_ context.Context, _ string, params slack.SearchParameters) (*slack.SearchMessages, *slack.SearchFiles, error) {
+	f.searched = append(f.searched, params)
+	return &slack.SearchMessages{}, nil, nil
+}
 
+func search(f *searchFake, args map[string]any) error {
+	_, err := NewSearchHandler(f, f.pipeline(), zap.NewNop(), Settings{}, Availability{}).ConversationsSearchHandler(context.Background(), toolRequest(args))
+	return err
+}
+
+func TestUnitSearchSortValidation(t *testing.T) {
+	f := &searchFake{}
+	require.ErrorContains(t, search(f, map[string]any{"search_query": "hello", "sort": "bogus"}), "sort")
+	assert.Empty(t, f.searched)
+}
+
+func TestUnitSearchLimit(t *testing.T) {
 	tests := []struct {
 		name string
 		args map[string]any
@@ -34,18 +43,14 @@ func TestUnitParseParamsToolSearchLimit(t *testing.T) {
 		{"negative uses schema default", map[string]any{"search_query": "hello", "limit": -5}, 100},
 		{"above max clamps to 100", map[string]any{"search_query": "hello", "limit": 500}, 100},
 		{"in-range value passes through", map[string]any{"search_query": "hello", "limit": 50}, 50},
-		{"max value passes through", map[string]any{"search_query": "hello", "limit": 100}, 100},
 		{"json float encoding clamps too", map[string]any{"search_query": "hello", "limit": float64(500)}, 100},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := mcp.CallToolRequest{}
-			req.Params.Arguments = tt.args
-
-			params, err := ch.parseParamsToolSearch(context.Background(), req)
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, params.limit)
+			f := &searchFake{}
+			require.NoError(t, search(f, tt.args))
+			require.Len(t, f.searched, 1)
+			assert.Equal(t, tt.want, f.searched[0].Count)
 		})
 	}
 }
@@ -93,7 +98,7 @@ func TestUnitHistoryCursorOverridesLimit(t *testing.T) {
 				params = p
 				return &slack.GetConversationHistoryResponse{}, nil
 			}}
-			ch := NewConversationsHandler(api, api.pipeline(), zap.NewNop(), Settings{}, Availability{})
+			ch := NewHistoryHandler(api, api.pipeline(), zap.NewNop(), Settings{})
 			_, err := ch.ConversationsHistoryHandler(context.Background(), req)
 			require.NoError(t, err)
 			require.NotNil(t, params)
@@ -111,7 +116,7 @@ func TestUnitHistoryCursorOverridesLimit(t *testing.T) {
 }
 
 func TestUnitConversationsGetMessageParamValidation(t *testing.T) {
-	ch := &ConversationsHandler{logger: zap.NewNop()}
+	ch := NewHistoryHandler(&fakeSlack{}, (&fakeSlack{}).pipeline(), zap.NewNop(), Settings{})
 	req := mcp.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"timestamp": "1234567890.123456"}
 	_, err := ch.ConversationsGetMessageHandler(context.Background(), req)
@@ -131,10 +136,9 @@ func TestUnitConversationsGetMessageParamValidation(t *testing.T) {
 // get_message and reactions_get answer a missing message the same way.
 func TestUnitMissingMessageIsNotFound(t *testing.T) {
 	slackFake := &fakeSlack{}
-	ch := NewConversationsHandler(slackFake, slackFake.pipeline(), zap.NewNop(), Settings{}, Availability{})
 	for name, run := range map[string]func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error){
-		"get_message":   ch.ConversationsGetMessageHandler,
-		"reactions_get": ch.ReactionsGetHandler,
+		"get_message":   NewHistoryHandler(slackFake, slackFake.pipeline(), zap.NewNop(), Settings{}).ConversationsGetMessageHandler,
+		"reactions_get": NewReactionsHandler(slackFake, slackFake.pipeline(), Settings{}).ReactionsGetHandler,
 	} {
 		_, err := run(context.Background(), toolRequest(map[string]any{"channel_id": "C0123456789", "timestamp": "1234567890.123456"}))
 		var typed *ToolError

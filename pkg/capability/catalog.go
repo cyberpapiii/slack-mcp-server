@@ -160,6 +160,7 @@ type Tool struct {
 	ReadOnly         bool     // MCP readOnlyHint; read-only tools are also non-destructive and idempotent
 	Destructive      bool     // only meaningful when !ReadOnly
 	Idempotent       bool     // only meaningful when !ReadOnly
+	Approval         bool     // takes action prepare/execute; prepare only reads
 	Scopes           []string // OAuth scopes slack-mcp-auth requests for this tool
 }
 
@@ -174,7 +175,7 @@ var catalog = []Tool{
 	{Name: DraftsGet, Title: "Get Draft", DailyPower: true, Requires: BrowserSession, ReadOnly: true},
 	{Name: DraftsCreate, Title: "Create Draft", Requires: BrowserSession},
 	{Name: DraftsUpdate, Title: "Update Draft", Requires: BrowserSession, Destructive: true},
-	{Name: DraftsDelete, Title: "Delete Draft", Requires: BrowserSession, Destructive: true},
+	{Name: DraftsDelete, Title: "Delete Draft", Requires: BrowserSession, Destructive: true, Approval: true},
 
 	{Name: ConversationsSearchMessages, Requires: UserToken, Title: "Search Messages", ReadOnly: true, Scopes: []string{"search:read"}},
 	{Name: ConversationsUnreads, Title: "Get Unread Messages", DailyPower: true, Requires: BrowserSession, CacheReady: true, ReadOnly: true},
@@ -221,7 +222,7 @@ var catalog = []Tool{
 	{Name: FilesUpload, ChannelAllowlist: AddMessageAllowlist, Title: "Upload File", Scopes: []string{"files:write"}},
 	{Name: MessagesSchedule, ChannelAllowlist: AddMessageAllowlist, Title: "Schedule Message", Scopes: []string{"chat:write"}},
 	{Name: MessagesUpdate, ChannelAllowlist: AddMessageAllowlist, Title: "Update Message", Destructive: true, Scopes: []string{"chat:write"}},
-	{Name: MessagesDelete, Requires: UserToken, ChannelAllowlist: AddMessageAllowlist, Title: "Delete Message", Destructive: true, Scopes: []string{"chat:write"}},
+	{Name: MessagesDelete, Requires: UserToken, ChannelAllowlist: AddMessageAllowlist, Title: "Delete Message", Destructive: true, Approval: true, Scopes: []string{"chat:write"}},
 
 	{Name: ChannelsCreate, Title: "Create Channel", Scopes: []string{"channels:write", "groups:write"}},
 	{Name: ChannelsMembers, Title: "List Channel Members", DailyPower: true, ReadOnly: true, Scopes: []string{"channels:read", "groups:read"}},
@@ -237,19 +238,19 @@ var catalog = []Tool{
 	{Name: SearchSemantic, Title: "Search Slack Semantically", DailyPower: true, ReadOnly: true, Scopes: []string{"search:read.files", "search:read.public", "search:read.private", "search:read.im", "search:read.mpim", "search:read.users"}},
 
 	{Name: ScheduledMessagesList, Title: "List Scheduled Messages", DailyPower: true, ReadOnly: true},
-	{Name: ScheduledMessageCancel, Requires: UserToken, Title: "Cancel Scheduled Message", Destructive: true, Scopes: []string{"chat:write"}},
+	{Name: ScheduledMessageCancel, Requires: UserToken, Title: "Cancel Scheduled Message", Destructive: true, Approval: true, Scopes: []string{"chat:write"}},
 
 	{Name: ChannelsRename, ChannelAllowlist: ChannelManagementAllowlist, Title: "Rename Channel", Scopes: []string{"channels:write", "groups:write"}},
 	{Name: ChannelsSetTopic, ChannelAllowlist: ChannelManagementAllowlist, Title: "Set Channel Topic", Scopes: []string{"channels:write", "groups:write"}},
 	{Name: ChannelsSetPurpose, ChannelAllowlist: ChannelManagementAllowlist, Title: "Set Channel Purpose", Scopes: []string{"channels:write", "groups:write"}},
-	{Name: ChannelsArchive, Requires: UserToken, ChannelAllowlist: ChannelManagementAllowlist, Title: "Archive Channel", Destructive: true, Scopes: []string{"channels:write", "groups:write"}},
+	{Name: ChannelsArchive, Requires: UserToken, ChannelAllowlist: ChannelManagementAllowlist, Title: "Archive Channel", Destructive: true, Approval: true, Scopes: []string{"channels:write", "groups:write"}},
 
 	{Name: ListsCreate, Requires: UserOAuth, Title: "Create Slack List", Scopes: []string{"lists:write"}},
 	{Name: ListsUpdate, Requires: UserOAuth, Title: "Update Slack List", Scopes: []string{"lists:write"}},
 	{Name: ListsItemsList, Requires: UserOAuth, Title: "List Slack List Items", DailyPower: true, ReadOnly: true, Scopes: []string{"lists:read"}},
 	{Name: ListsItemsCreate, Requires: UserOAuth, Title: "Create Slack List Item", Scopes: []string{"lists:write"}},
 	{Name: ListsItemsUpdate, Requires: UserOAuth, Title: "Update Slack List Items", Scopes: []string{"lists:write"}},
-	{Name: ListsItemDelete, Requires: UserOAuth, Title: "Delete Slack List Item", Destructive: true, Scopes: []string{"lists:read", "lists:write"}},
+	{Name: ListsItemDelete, Requires: UserOAuth, Title: "Delete Slack List Item", Destructive: true, Approval: true, Scopes: []string{"lists:read", "lists:write"}},
 
 	{Name: DNDGet, Requires: UserOAuth, Title: "Get Do Not Disturb", DailyPower: true, ReadOnly: true, Scopes: []string{"dnd:read"}},
 	{Name: DNDSetSnooze, Requires: UserOAuth, Title: "Set Do Not Disturb", Scopes: []string{"dnd:write"}},

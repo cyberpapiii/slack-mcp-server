@@ -5,38 +5,53 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/korotovsky/slack-mcp-server/pkg/capability"
 	"github.com/korotovsky/slack-mcp-server/pkg/provider"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/slack-go/slack"
 	"go.uber.org/zap"
 )
 
-type markParams struct {
-	channel string
-	ts      string
+// MembershipAPI is the Slack side of conversations_open, _join, _leave and
+// _mark.
+type MembershipAPI interface {
+	Directory() *provider.Directory
+	// Join, leave and open keep the channels cache current.
+	JoinConversation(ctx context.Context, channelID string) (*slack.Channel, error)
+	LeaveConversation(ctx context.Context, channelID string) (notInChannel bool, err error)
+	OpenConversation(ctx context.Context, params *slack.OpenConversationParameters) (*slack.Channel, error)
+	historyFetcher
+	MarkConversationContext(ctx context.Context, channel, ts string) error
 }
 
-func (ch *ConversationsHandler) ConversationsMarkHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+type MembershipHandler struct {
+	api          MembershipAPI
+	messages     MessagePipeline
+	logger       *zap.Logger
+	availability Availability
+}
 
-	params, err := ch.parseParamsToolMark(ctx, request)
+func NewMembershipHandler(api MembershipAPI, messages MessagePipeline, logger *zap.Logger, availability Availability) *MembershipHandler {
+	return &MembershipHandler{api: api, messages: messages, logger: logger, availability: availability}
+}
+
+func (h *MembershipHandler) ConversationsMarkHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	channel, err := h.messages.requiredChannel(ctx, request)
 	if err != nil {
-		ch.logger.Debug("Failed to parse mark params", zap.Error(err))
 		return nil, err
 	}
 
-	channel := params.channel
-	ts := params.ts
-
+	ts := request.GetString("timestamp", "")
 	if ts == "" {
 		// No explicit ts: mark the channel read up to its newest message.
 		historyParams := slack.GetConversationHistoryParameters{
 			ChannelID: channel,
 			Limit:     1,
 		}
-		history, err := ch.api.GetConversationHistoryContext(ctx, &historyParams)
+		history, err := h.api.GetConversationHistoryContext(ctx, &historyParams)
 		if err != nil {
-			ch.logger.Debug("Failed to get latest message", zap.Error(err))
-			return nil, fmt.Errorf("failed to get latest message: %w", err)
+			h.logger.Debug("Failed to get latest message", zap.Error(err))
+			return nil, readError(fmt.Errorf("failed to get latest message: %w", err))
 		}
 		if len(history.Messages) > 0 {
 			ts = history.Messages[0].Timestamp
@@ -45,70 +60,51 @@ func (ch *ConversationsHandler) ConversationsMarkHandler(ctx context.Context, re
 		}
 	}
 
-	err = ch.api.MarkConversationContext(ctx, channel, ts)
+	err = h.api.MarkConversationContext(ctx, channel, ts)
 	if err != nil {
-		ch.logger.Debug("Failed to mark conversation", zap.Error(err))
+		h.logger.Debug("Failed to mark conversation", zap.Error(err))
 		return nil, fmt.Errorf("failed to mark conversation as read: %w", err)
 	}
-
-	ch.logger.Info("Marked conversation as read",
-		zap.String("channel", channel),
-		zap.String("ts", ts))
 
 	fallback := fmt.Sprintf("Marked %s as read up to %s", channel, ts)
 	return NewStructuredResult(ActionData{Action: "mark_read", Status: "marked", ChannelID: channel, MessageID: ts}, slackMeta(), fallback), nil
 }
 
-func (ch *ConversationsHandler) ConversationsLeaveHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
-	channel := request.GetString("channel_id", "")
-	if channel == "" {
-		return nil, invalidArguments("channel_id is required")
+func (h *MembershipHandler) ConversationsLeaveHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	channel, err := h.messages.requiredChannel(ctx, request)
+	if err != nil {
+		return nil, err
 	}
 
-	channel, err := ch.messages.channelID(ctx, channel)
+	notInChannel, err := h.api.LeaveConversation(ctx, channel)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve channel: %w", err)
-	}
-
-	notInChannel, err := ch.api.LeaveConversation(ctx, channel)
-	if err != nil {
-		ch.logger.Debug("Failed to leave conversation", zap.Error(err))
+		h.logger.Debug("Failed to leave conversation", zap.Error(err))
 		return nil, fmt.Errorf("failed to leave conversation: %w", err)
 	}
 
 	if notInChannel {
-		ch.logger.Info("Was not in channel", zap.String("channel", channel))
 		return mcp.NewToolResultText(fmt.Sprintf("Not a member of %s", channel)), nil
 	}
 
-	ch.logger.Info("Left conversation", zap.String("channel", channel))
 	return mcp.NewToolResultText(fmt.Sprintf("Successfully left %s", channel)), nil
 }
 
-func (ch *ConversationsHandler) ConversationsJoinHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
-	channel := request.GetString("channel_id", "")
-	if channel == "" {
-		return nil, invalidArguments("channel_id is required")
+func (h *MembershipHandler) ConversationsJoinHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	channel, err := h.messages.requiredChannel(ctx, request)
+	if err != nil {
+		return nil, err
 	}
 
-	channel, err := ch.messages.channelID(ctx, channel)
+	_, err = h.api.JoinConversation(ctx, channel)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve channel: %w", err)
-	}
-
-	_, err = ch.api.JoinConversation(ctx, channel)
-	if err != nil {
-		ch.logger.Debug("Failed to join conversation", zap.Error(err))
+		h.logger.Debug("Failed to join conversation", zap.Error(err))
 		return nil, fmt.Errorf("failed to join conversation: %w", err)
 	}
 
-	ch.logger.Info("Joined conversation", zap.String("channel", channel))
 	return mcp.NewToolResultText(fmt.Sprintf("Successfully joined %s", channel)), nil
 }
 
-func (ch *ConversationsHandler) parseParamsToolOpenConversation(request mcp.CallToolRequest) ([]string, error) {
+func (h *MembershipHandler) parseParamsToolOpenConversation(request mcp.CallToolRequest) ([]string, error) {
 	usersStr := request.GetString("users", "")
 	if usersStr == "" {
 		return nil, invalidArguments("users must be a comma-separated string of user IDs or @usernames")
@@ -124,9 +120,9 @@ func (ch *ConversationsHandler) parseParamsToolOpenConversation(request mcp.Call
 			userIDs = append(userIDs, id)
 			continue
 		}
-		u, err := ch.api.Directory().UserByRef(user)
+		u, err := h.api.Directory().UserByRef(user)
 		if err != nil {
-			return nil, cacheMiss(user, err, ch.availability.userNotFound)
+			return nil, cacheMiss(user, err, h.availability.userNotFound)
 		}
 		userIDs = append(userIDs, u.ID)
 	}
@@ -138,11 +134,10 @@ func (ch *ConversationsHandler) parseParamsToolOpenConversation(request mcp.Call
 	return userIDs, nil
 }
 
-func (ch *ConversationsHandler) ConversationsOpenHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
-	userIDs, err := ch.parseParamsToolOpenConversation(request)
+func (h *MembershipHandler) ConversationsOpenHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	userIDs, err := h.parseParamsToolOpenConversation(request)
 	if err != nil {
-		ch.logger.Debug("Failed to parse open-conversation params", zap.Error(err))
+		h.logger.Debug("Failed to parse open-conversation params", zap.Error(err))
 		return nil, err
 	}
 
@@ -151,32 +146,41 @@ func (ch *ConversationsHandler) ConversationsOpenHandler(ctx context.Context, re
 		ReturnIM: true,
 	}
 
-	channel, err := ch.api.OpenConversation(ctx, params)
+	channel, err := h.api.OpenConversation(ctx, params)
 	if err != nil {
-		ch.logger.Debug("Slack OpenConversation failed", zap.Error(err))
+		h.logger.Debug("Slack OpenConversation failed", zap.Error(err))
 		return nil, err
 	}
 
 	return mcp.NewToolResultText(fmt.Sprintf("Successfully opened conversation. Channel ID: %s", channel.Conversation.ID)), nil
 }
 
-func (ch *ConversationsHandler) parseParamsToolMark(ctx context.Context, request mcp.CallToolRequest) (*markParams, error) {
-
-	channel := request.GetString("channel_id", "")
-	if channel == "" {
-		ch.logger.Debug("channel_id missing in mark params")
-		return nil, invalidArguments("channel_id is required")
+func (h *MembershipHandler) Tools() []ToolDef {
+	return []ToolDef{
+		{Name: capability.ConversationsOpen, Run: h.ConversationsOpenHandler, Options: []mcp.ToolOption{
+			mcp.WithDescription("Open a direct message (DM) or multi-person direct message (MPIM) with one or more users. Returns the channel ID of the opened conversation."),
+			mcp.WithString("users",
+				mcp.Required(),
+				mcp.Description("Comma-separated list of user IDs or @usernames to open a DM with. Example: U12345678, @username"),
+			),
+		}},
+		{Name: capability.ConversationsMark, Run: h.ConversationsMarkHandler, Options: []mcp.ToolOption{
+			mcp.WithDescription("Mark a channel or DM as read. If no timestamp is provided, marks all messages as read."),
+			channelOption(),
+			mcp.WithString("timestamp",
+				mcp.Description("Message timestamp (e.g. 1712345678.123456) to mark read up to; omit to mark everything read."),
+			),
+		}},
+		{Name: capability.ConversationsLeave, Run: h.ConversationsLeaveHandler, Options: []mcp.ToolOption{
+			mcp.WithDescription("Leave a channel, group conversation, or DM. Cannot leave the #general channel."),
+			channelOption(),
+		}},
+		{Name: capability.ConversationsJoin, Run: h.ConversationsJoinHandler, Options: []mcp.ToolOption{
+			mcp.WithDescription("Join a public channel. Use channels_list or channels_me to find channel IDs."),
+			mcp.WithString("channel_id",
+				mcp.Required(),
+				mcp.Description("Channel ID in format Cxxxxxxxxxx, or a channel name starting with # (e.g. #general)."),
+			),
+		}},
 	}
-
-	channel, err := ch.messages.channelID(ctx, channel)
-	if err != nil {
-		return nil, err
-	}
-
-	ts := request.GetString("timestamp", "")
-
-	return &markParams{
-		channel: channel,
-		ts:      ts,
-	}, nil
 }

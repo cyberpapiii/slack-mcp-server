@@ -171,10 +171,8 @@ func TestUnitAttachmentRefDescribesKindAndSize(t *testing.T) {
 	}
 }
 
-func TestUnitDownloadRoot(t *testing.T) {
-	t.Setenv("SLACK_MCP_DOWNLOAD_DIR", "")
-	_, err := downloadRoot(envSettings().DownloadDir)
-	require.Error(t, err)
+func TestUnitDownloadDir(t *testing.T) {
+	_, err := NewFilesHandler(&fakeSlack{}, (&fakeSlack{}).pipeline(), zap.NewNop(), Settings{}).FilesDownloadHandler(t.Context(), toolRequest(map[string]any{"file_id": "F1"}))
 	var toolErr *ToolError
 	require.ErrorAs(t, err, &toolErr)
 	assert.Equal(t, "permission_denied", toolErr.Code)
@@ -183,10 +181,9 @@ func TestUnitDownloadRoot(t *testing.T) {
 	_, err = settingsWith(map[string]string{"SLACK_MCP_DOWNLOAD_DIR": "relative/dir"})
 	require.ErrorContains(t, err, "SLACK_MCP_DOWNLOAD_DIR must be an absolute path", "a relative directory fails at startup")
 
-	t.Setenv("SLACK_MCP_DOWNLOAD_DIR", "  /tmp/slack-downloads  ")
-	root, err := downloadRoot(envSettings().DownloadDir)
+	settings, err := settingsWith(map[string]string{"SLACK_MCP_DOWNLOAD_DIR": "  /tmp/slack-downloads  "})
 	require.NoError(t, err)
-	assert.Equal(t, "/tmp/slack-downloads", root)
+	assert.Equal(t, "/tmp/slack-downloads", settings.DownloadDir)
 }
 
 func TestUnitDownloadPath(t *testing.T) {
@@ -232,19 +229,19 @@ func (f *fileFake) GetFileContext(_ context.Context, _ string, w io.Writer) erro
 // turns out larger than its metadata said stops at the limit.
 func TestUnitAttachmentSizeLimit(t *testing.T) {
 	big := &fileFake{file: &slack.File{ID: "F1", Size: maxFileSizeBytes + 1, URLPrivate: "https://files.slack.com/F1"}}
-	_, err := NewConversationsHandler(big, big.pipeline(), zap.NewNop(), Settings{}, Availability{}).FilesGetHandler(context.Background(), toolRequest(map[string]any{"file_id": "F1"}))
+	_, err := NewFilesHandler(big, big.pipeline(), zap.NewNop(), Settings{}).FilesGetHandler(context.Background(), toolRequest(map[string]any{"file_id": "F1"}))
 	var typed *ToolError
 	require.ErrorAs(t, err, &typed)
 	assert.Equal(t, "invalid_arguments", typed.Code)
 	assert.Contains(t, typed.Message, "byte limit")
 
 	lying := &fileFake{file: &slack.File{ID: "F2", Size: 10, Mimetype: "text/plain", URLPrivate: "https://files.slack.com/F2"}, body: strings.Repeat("x", maxFileSizeBytes+1)}
-	_, err = NewConversationsHandler(lying, lying.pipeline(), zap.NewNop(), Settings{}, Availability{}).FilesGetHandler(context.Background(), toolRequest(map[string]any{"file_id": "F2"}))
+	_, err = NewFilesHandler(lying, lying.pipeline(), zap.NewNop(), Settings{}).FilesGetHandler(context.Background(), toolRequest(map[string]any{"file_id": "F2"}))
 	require.ErrorAs(t, err, &typed)
 	assert.Equal(t, "invalid_arguments", typed.Code)
 
 	small := &fileFake{file: &slack.File{ID: "F3", Size: 5, Mimetype: "text/plain", URLPrivate: "https://files.slack.com/F3"}, body: "hello"}
-	result, err := NewConversationsHandler(small, small.pipeline(), zap.NewNop(), Settings{}, Availability{}).FilesGetHandler(context.Background(), toolRequest(map[string]any{"file_id": "F3"}))
+	result, err := NewFilesHandler(small, small.pipeline(), zap.NewNop(), Settings{}).FilesGetHandler(context.Background(), toolRequest(map[string]any{"file_id": "F3"}))
 	require.NoError(t, err)
 	assert.Contains(t, ResultText(result), `"content":"hello"`)
 }

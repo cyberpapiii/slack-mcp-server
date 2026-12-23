@@ -9,6 +9,18 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
+// AuthStatusSource is what slack_auth_status reports on.
+type AuthStatusSource interface {
+	UsersCacheReady() bool
+	ChannelsCacheReady() bool
+	BrowserFeaturesAvailable() bool
+	BrowserDegradedReason() string
+	BrowserCredentialSource() string
+	Mode() provider.CredentialMode
+	Identity() provider.ProviderIdentity
+	OAuthCredentialStatus() provider.OAuthCredentialStatus
+}
+
 type AuthStatusHandler struct {
 	source       AuthStatusSource
 	availability Availability

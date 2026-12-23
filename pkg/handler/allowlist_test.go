@@ -48,7 +48,9 @@ func TestUnitEveryAllowlistedToolRefusesADeniedChannel(t *testing.T) {
 			messageFiles := &fakeMessageFilesService{}
 			channelMutations := &fakeChannelMutationService{}
 			var tools []ToolDef
-			tools = append(tools, NewConversationsHandler(&fakeSlack{}, (&fakeSlack{}).pipeline(), zap.NewNop(), settings, servedTools(capability.ConversationsAddMessage)).Tools()...)
+			slack := &fakeSlack{}
+			tools = append(tools, NewPostingHandler(slack, slack.pipeline(), zap.NewNop(), settings, servedTools(capability.ConversationsAddMessage)).Tools()...)
+			tools = append(tools, NewReactionsHandler(slack, slack.pipeline(), settings).Tools()...)
 			tools = append(tools, NewMessageFilesHandler(messageFiles, userIdentity, settings, zap.NewNop()).Tools()...)
 			tools = append(tools, NewChannelMutationHandler(channelMutations, userIdentity, settings).Tools()...)
 

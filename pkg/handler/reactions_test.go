@@ -7,11 +7,10 @@ import (
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
 )
 
 type reactionsAPI struct {
-	ConversationsAPI
+	ReactionsAPI
 	added, removed   []string
 	pinned, unpinned []string
 	pinErr, unpinErr error
@@ -39,7 +38,7 @@ func (r *reactionsAPI) RemoveReactionContext(_ context.Context, name string, ite
 
 func TestReactionsAddAndRemoveAnswerAlike(t *testing.T) {
 	api := &reactionsAPI{}
-	handler := NewConversationsHandler(api, (&fakeSlack{}).pipeline(), zap.NewNop(), envSettings(), servedTools())
+	handler := NewReactionsHandler(api, (&fakeSlack{}).pipeline(), envSettings())
 	args := map[string]any{"channel_id": "C1", "timestamp": "1.000001", "emoji": ":wave:"}
 
 	added, err := served(handler.ReactionsAddHandler(context.Background(), toolRequest(args)))
@@ -61,7 +60,7 @@ func TestReactionsAddAndRemoveAnswerAlike(t *testing.T) {
 // message is already in the state asked for.
 func TestPinsAddAndRemoveAreIdempotent(t *testing.T) {
 	api := &reactionsAPI{pinErr: slack.SlackErrorResponse{Err: "already_pinned"}, unpinErr: slack.SlackErrorResponse{Err: "no_pin"}}
-	handler := NewConversationsHandler(api, (&fakeSlack{}).pipeline(), zap.NewNop(), envSettings(), servedTools())
+	handler := NewReactionsHandler(api, (&fakeSlack{}).pipeline(), envSettings())
 	args := map[string]any{"channel_id": "C1", "timestamp": "1.000001"}
 
 	pinned, err := served(handler.PinsAddHandler(context.Background(), toolRequest(args)))

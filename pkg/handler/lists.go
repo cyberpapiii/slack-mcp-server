@@ -2,12 +2,16 @@ package handler
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
 	"github.com/korotovsky/slack-mcp-server/pkg/provider"
 	"github.com/mark3labs/mcp-go/mcp"
 )
+
+// maxListItemsLimit is the largest page slackLists.items.list accepts.
+const maxListItemsLimit = 200
 
 type ListsAPI interface {
 	CreateList(context.Context, provider.CreateListRequest) (string, provider.ListMetadata, error)
@@ -34,11 +38,6 @@ type ListCreateData struct {
 }
 
 type ListMutationData struct {
-	ListID string `json:"list_id"`
-	Status string `json:"status"`
-}
-
-type ListItemMutationData struct {
 	ListID string `json:"list_id"`
 	Status string `json:"status"`
 }
@@ -90,14 +89,14 @@ func (h *ListsHandler) ListItems(ctx context.Context, request mcp.CallToolReques
 	if input.ListID == "" {
 		return nil, invalidArguments("list_id is required")
 	}
-	if input.Limit < 0 || input.Limit > 200 {
-		return nil, invalidArguments("limit must be between 0 and 200")
+	if input.Limit < 0 || input.Limit > maxListItemsLimit {
+		return nil, invalidArguments(fmt.Sprintf("limit must be between 0 and %d", maxListItemsLimit))
 	}
 	page, err := h.api.ListItems(ctx, input)
 	if err != nil {
 		return nil, err
 	}
-	return NewStructuredResult(page, SlackResultMeta(page.NextCursor, false, ""), fallbackJSON(page)), nil
+	return NewStructuredResult(page, SlackResultMeta(page.NextCursor), fallbackJSON(page)), nil
 }
 
 func (h *ListsHandler) CreateItem(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -126,7 +125,7 @@ func (h *ListsHandler) UpdateItems(ctx context.Context, request mcp.CallToolRequ
 	if err := h.api.UpdateItems(ctx, input); err != nil {
 		return nil, err
 	}
-	return NewStructuredResult(ListItemMutationData{ListID: input.ListID, Status: "updated"}, slackMeta(), "Updated Slack List items"), nil
+	return NewStructuredResult(ListMutationData{ListID: input.ListID, Status: "updated"}, slackMeta(), "Updated Slack List items"), nil
 }
 
 func (h *ListsHandler) DeleteItem(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -141,7 +140,7 @@ func (h *ListsHandler) DeleteItem(ctx context.Context, request mcp.CallToolReque
 	}
 	item, err := h.api.GetItem(ctx, listID, itemID)
 	if err != nil {
-		return nil, TypeError(err, false)
+		return nil, readError(err)
 	}
 	arguments := struct {
 		ListID string `json:"list_id"`
@@ -167,8 +166,8 @@ func (h *ListsHandler) Tools() []ToolDef {
 		{Name: capability.ListsItemsList, Run: h.ListItems, Options: []mcp.ToolOption{
 			mcp.WithDescription("List items for a known Slack List ID."),
 			mcp.WithString("list_id", mcp.Required(), mcp.Description("Slack List ID (starts with F, e.g. F1234567890).")),
-			mcp.WithNumber("limit", mcp.Description("Maximum items per page, 0 to 200; 0 lets Slack choose the default.")),
-			mcp.WithString("cursor", mcp.Description(descCursor)),
+			mcp.WithNumber("limit", mcp.Description(fmt.Sprintf("Maximum items per page, 0 to %d; 0 lets Slack choose the default.", maxListItemsLimit))),
+			cursorOption(),
 			mcp.WithBoolean("archived", mcp.Description("true returns archived items only; false or omitted returns normal items.")),
 		}},
 		{Name: capability.ListsCreate, Run: h.CreateList, Options: []mcp.ToolOption{

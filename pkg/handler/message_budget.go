@@ -5,8 +5,20 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/korotovsky/slack-mcp-server/pkg/capability"
 	"github.com/mark3labs/mcp-go/mcp"
 )
+
+const (
+	// minOutputBudget is the smallest max_bytes a caller may set.
+	minOutputBudget = 512
+	// maxPreviewBytes is the longest preview a reference row carries.
+	maxPreviewBytes = 160
+)
+
+func budgetOption() mcp.ToolOption {
+	return mcp.WithNumber("max_bytes", mcp.Description(fmt.Sprintf("Optional CSV byte budget (minimum %d). Oversize pages become previews with all message keys. If keys cannot fit, retry with a larger budget.", minOutputBudget)))
+}
 
 // messageRef retains the lookup key even when all message text is elided.
 type messageRef struct {
@@ -22,8 +34,8 @@ func outputBudget(req mcp.CallToolRequest) (int, error) {
 		return 0, nil
 	}
 	n := req.GetInt("max_bytes", 0)
-	if n < 512 {
-		return 0, invalidArguments("max_bytes must be at least 512")
+	if n < minOutputBudget {
+		return 0, invalidArguments(fmt.Sprintf("max_bytes must be at least %d", minOutputBudget))
 	}
 	return n, nil
 }
@@ -37,13 +49,14 @@ func boundedMessages(rows []Message, opts renderOptions, budget int) (*mcp.CallT
 	for i, m := range rows {
 		refs[i] = messageRef{m.Channel, m.MsgID, m.ThreadTs, m.UserID, m.Text}
 	}
-	return referenceCSV(refs, opts.meta, budget)
+	return referenceCSV(refs, opts, budget)
 }
 
-func referenceCSV(refs []messageRef, meta ResultMeta, budget int) (*mcp.CallToolResult, error) {
-	legend := fmt.Sprintf("#coverage: %d page references; previews only. Fetch full text with conversations_get_message using Channel and MsgID.\n", len(refs))
+func referenceCSV(refs []messageRef, opts renderOptions, budget int) (*mcp.CallToolResult, error) {
+	legend := fmt.Sprintf("#coverage: %d page references; previews only.%s\n", len(refs),
+		opts.availability.toolHint(capability.ConversationsGetMessage, " Fetch full text with %s using Channel and MsgID.", ""))
 	// Shorten previews uniformly, never split CSV records or discard page keys.
-	for size := 160; ; size /= 2 {
+	for size := maxPreviewBytes; ; size /= 2 {
 		for i := range refs {
 			value := refs[i].Preview
 			if len(value) > size {
@@ -54,7 +67,7 @@ func referenceCSV(refs []messageRef, meta ResultMeta, budget int) (*mcp.CallTool
 				refs[i].Preview = strings.TrimSpace(value[:end])
 			}
 		}
-		result, err := csvResult(legend, meta, &refs)
+		result, err := csvResult(legend, opts.meta, &refs)
 		if err != nil {
 			return nil, err
 		}

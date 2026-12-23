@@ -6,11 +6,31 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/korotovsky/slack-mcp-server/pkg/capability"
 	"github.com/korotovsky/slack-mcp-server/pkg/provider"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/slack-go/slack"
 	"go.uber.org/zap"
 )
+
+// SearchAPI is the Slack side of conversations_search_messages.
+type SearchAPI interface {
+	Directory() *provider.Directory
+	PatchUser(ctx context.Context, userID string) (*slack.User, error)
+	SearchContext(ctx context.Context, query string, params slack.SearchParameters) (*slack.SearchMessages, *slack.SearchFiles, error)
+}
+
+type SearchHandler struct {
+	api          SearchAPI
+	messages     MessagePipeline
+	logger       *zap.Logger
+	settings     Settings
+	availability Availability
+}
+
+func NewSearchHandler(api SearchAPI, messages MessagePipeline, logger *zap.Logger, settings Settings, availability Availability) *SearchHandler {
+	return &SearchHandler{api: api, messages: messages, logger: logger, settings: settings, availability: availability}
+}
 
 const (
 	defaultSearchMessagesLimit = 100
@@ -28,21 +48,21 @@ type searchParams struct {
 	sort  string
 }
 
-func (ch *ConversationsHandler) ConversationsSearchHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (h *SearchHandler) ConversationsSearchHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	budget, err := outputBudget(request)
 	if err != nil {
 		return nil, err
 	}
-	params, err := ch.parseParamsToolSearch(ctx, request)
+	params, err := h.parseParamsToolSearch(ctx, request)
 	if err != nil {
-		ch.logger.Debug("Failed to parse search params", zap.Error(err))
+		h.logger.Debug("Failed to parse search params", zap.Error(err))
 		return nil, err
 	}
-	mode, err := ch.settings.outputMode(request)
+	mode, err := h.settings.outputMode(request)
 	if err != nil {
 		return nil, err
 	}
-	ch.logger.Debug("Search params parsed", zap.Int("limit", params.limit), zap.Int("page", params.page))
+	h.logger.Debug("Search params parsed", zap.Int("limit", params.limit), zap.Int("page", params.page))
 
 	searchParams := slack.SearchParameters{
 		Sort:          params.sort,
@@ -52,31 +72,31 @@ func (ch *ConversationsHandler) ConversationsSearchHandler(ctx context.Context, 
 		Page:          params.page,
 	}
 
-	messagesRes, _, err := ch.api.SearchContext(ctx, params.query, searchParams)
+	messagesRes, _, err := h.api.SearchContext(ctx, params.query, searchParams)
 	if err != nil {
-		ch.logger.Debug("Slack SearchContext failed", zap.Error(err))
+		h.logger.Debug("Slack SearchContext failed", zap.Error(err))
 		return nil, err
 	}
-	ch.logger.Debug("Search completed", zap.Int("matches", len(messagesRes.Matches)))
+	h.logger.Debug("Search completed", zap.Int("matches", len(messagesRes.Matches)))
 
 	nextCursor := ""
 	if params.page < max(messagesRes.Pagination.PageCount, messagesRes.Paging.Pages) {
 		nextCursor = encodePageCursor(params.page + 1)
 	}
-	meta := SlackResultMeta(nextCursor, false, "")
+	meta := SlackResultMeta(nextCursor)
 	if request.GetBool("compact", false) {
 		refs := make([]messageRef, len(messagesRes.Matches))
 		for i, match := range messagesRes.Matches {
 			m := searchMatchMessage(match)
 			refs[i] = messageRef{m.Channel, m.Timestamp, m.ThreadTimestamp, m.User, m.Text}
 		}
-		return referenceCSV(refs, meta, budget)
+		return referenceCSV(refs, renderOptions{availability: h.availability, meta: meta}, budget)
 	}
-	messages := ch.messages.searchRows(ctx, messagesRes.Matches, mode)
-	return boundedMessages(messages, ch.messages.render(mode, meta), budget)
+	messages := h.messages.searchRows(ctx, messagesRes.Matches, mode)
+	return boundedMessages(messages, h.messages.render(mode, meta), budget)
 }
 
-func (ch *ConversationsHandler) parseParamsToolSearch(ctx context.Context, req mcp.CallToolRequest) (*searchParams, error) {
+func (h *SearchHandler) parseParamsToolSearch(ctx context.Context, req mcp.CallToolRequest) (*searchParams, error) {
 	rawQuery := strings.TrimSpace(req.GetString("search_query", ""))
 	freeText, filters := splitQuery(rawQuery)
 
@@ -87,9 +107,9 @@ func (ch *ConversationsHandler) parseParamsToolSearch(ctx context.Context, req m
 		addFilter(filters, "has", has)
 	}
 	if chName := req.GetString("filter_in_channel", ""); chName != "" {
-		f, err := ch.channelFilter(chName)
+		f, err := h.channelFilter(chName)
 		if err != nil {
-			ch.logger.Debug("Invalid channel filter", zap.String("filter", chName), zap.Error(err))
+			h.logger.Debug("Invalid channel filter", zap.String("filter", chName), zap.Error(err))
 			return nil, err
 		}
 		addFilter(filters, "in", f)
@@ -102,28 +122,28 @@ func (ch *ConversationsHandler) parseParamsToolSearch(ctx context.Context, req m
 		// form, which is not a user ID and must be resolved via the channels
 		// cache rather than the users map.
 		if kind := provider.ClassifyID(im); kind == provider.IDDirectMessage || kind == provider.IDGroup {
-			f, err = conversationFilter(ch.api.Directory(), im)
+			f, err = conversationFilter(h.api.Directory(), im)
 		} else {
-			f, err = ch.userFilter(ctx, im)
+			f, err = h.userFilter(ctx, im)
 		}
 		if err != nil {
-			ch.logger.Debug("Invalid IM/MPIM filter", zap.String("filter", im), zap.Error(err))
+			h.logger.Debug("Invalid IM/MPIM filter", zap.String("filter", im), zap.Error(err))
 			return nil, err
 		}
 		addFilter(filters, "in", f)
 	}
 	if with := req.GetString("filter_users_with", ""); with != "" {
-		f, err := ch.userFilter(ctx, with)
+		f, err := h.userFilter(ctx, with)
 		if err != nil {
-			ch.logger.Debug("Invalid with-user filter", zap.String("filter", with), zap.Error(err))
+			h.logger.Debug("Invalid with-user filter", zap.String("filter", with), zap.Error(err))
 			return nil, err
 		}
 		addFilter(filters, "with", f)
 	}
 	if from := req.GetString("filter_users_from", ""); from != "" {
-		f, err := ch.userFilter(ctx, from)
+		f, err := h.userFilter(ctx, from)
 		if err != nil {
-			ch.logger.Debug("Invalid from-user filter", zap.String("filter", from), zap.Error(err))
+			h.logger.Debug("Invalid from-user filter", zap.String("filter", from), zap.Error(err))
 			return nil, err
 		}
 		addFilter(filters, "from", f)
@@ -136,7 +156,7 @@ func (ch *ConversationsHandler) parseParamsToolSearch(ctx context.Context, req m
 		req.GetString("filter_date_during", ""),
 	)
 	if err != nil {
-		ch.logger.Debug("Invalid date filters", zap.Error(err))
+		h.logger.Debug("Invalid date filters", zap.Error(err))
 		return nil, err
 	}
 	for key, val := range dateMap {
@@ -156,7 +176,7 @@ func (ch *ConversationsHandler) parseParamsToolSearch(ctx context.Context, req m
 		return nil, err
 	}
 
-	ch.logger.Debug("Search parameters built",
+	h.logger.Debug("Search parameters built",
 		zap.Int("limit", limit),
 		zap.Int("page", page),
 	)
@@ -189,36 +209,36 @@ func conversationFilter(dir *provider.Directory, raw string) (string, error) {
 
 // userFilter maps a user reference to Slack's `<@U123>` search form. A user
 // ID the cache does not know is fetched once; a name must be cached.
-func (ch *ConversationsHandler) userFilter(ctx context.Context, raw string) (string, error) {
+func (h *SearchHandler) userFilter(ctx context.Context, raw string) (string, error) {
 	id, name := provider.ParseUserRef(raw)
 	if id != "" {
-		if _, ok := ch.api.Directory().User(id); ok {
+		if _, ok := h.api.Directory().User(id); ok {
 			return fmt.Sprintf("<@%s>", id), nil
 		}
-		patched, err := ch.api.PatchUser(ctx, id)
+		patched, err := h.api.PatchUser(ctx, id)
 		if err != nil {
-			ch.logger.Debug("Targeted user fetch failed, user not found", zap.String("user_id", id), zap.Error(err))
-			return "", ch.availability.userNotFound(id)
+			h.logger.Debug("Targeted user fetch failed, user not found", zap.String("user_id", id), zap.Error(err))
+			return "", h.availability.userNotFound(id)
 		}
 		return fmt.Sprintf("<@%s>", patched.ID), nil
 	}
-	u, err := ch.api.Directory().UserByRef(name)
+	u, err := h.api.Directory().UserByRef(name)
 	if err != nil {
-		return "", cacheMiss(name, err, ch.availability.userNotFound)
+		return "", cacheMiss(name, err, h.availability.userNotFound)
 	}
 	return fmt.Sprintf("<@%s>", u.ID), nil
 }
 
 // channelFilter maps a "#name", channel ID or channel mention to the cached
 // "#name" Slack's `in:` filter takes.
-func (ch *ConversationsHandler) channelFilter(raw string) (string, error) {
+func (h *SearchHandler) channelFilter(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	id, name := provider.ParseChannelRef(raw)
 	kind := provider.ClassifyID(id)
 	if strings.HasPrefix(name, "#") || kind == provider.IDChannel || kind == provider.IDGroup {
-		c, err := ch.api.Directory().ChannelByRef(raw)
+		c, err := h.api.Directory().ChannelByRef(raw)
 		if err != nil {
-			return "", cacheMiss(raw, err, ch.availability.channelNotFound)
+			return "", cacheMiss(raw, err, h.availability.channelNotFound)
 		}
 		return c.Name, nil
 	}
@@ -254,4 +274,60 @@ func buildQuery(freeText []string, filters map[string][]string) string {
 		}
 	}
 	return strings.Join(out, " ")
+}
+
+func (h *SearchHandler) Tools() []ToolDef {
+	return []ToolDef{
+		{Name: capability.ConversationsSearchMessages, Run: h.ConversationsSearchHandler, Options: []mcp.ToolOption{
+			budgetOption(),
+			mcp.WithBoolean("compact", mcp.Description(fmt.Sprintf("Return CSV message keys, user IDs and previews up to %d bytes. Skips name and attachment enrichment.", maxPreviewBytes))),
+			mcp.WithDescription("Search messages across channels and DMs. All filters are optional. If no filter is set, search_query is required."),
+			mcp.WithString("search_query",
+				mcp.Description("Search query, e.g. 'marketing report'."),
+			),
+			mcp.WithString("filter_in_channel",
+				mcp.Description("Limit search to one public or private channel by ID or name, e.g. 'C1234567890', 'G1234567890', or '#general'. Omit to search all channels."),
+			),
+			mcp.WithString("filter_in_im_or_mpim",
+				mcp.Description("Limit search to one DM or multi-person DM by ID or name, e.g. 'D1234567890' or '@username_dm'. Omit to search all DMs and MPIMs."),
+			),
+			mcp.WithString("filter_users_with",
+				mcp.Description("Only messages in threads and DMs with a specific user, by ID or display name, e.g. 'U1234567890' or '@username'. Omit to search all threads and DMs."),
+			),
+			mcp.WithString("filter_users_from",
+				mcp.Description("Only messages sent by a specific user, by ID or display name, e.g. 'U1234567890' or '@username'. Omit to search all users."),
+			),
+			mcp.WithString("filter_date_before",
+				mcp.Description("Only messages sent before a date. Accepts 'YYYY-MM-DD' (e.g. '2023-10-01'), 'July', 'Yesterday', or 'Today'."),
+			),
+			mcp.WithString("filter_date_after",
+				mcp.Description("Only messages sent after a date. Accepts 'YYYY-MM-DD' (e.g. '2023-10-01'), 'July', 'Yesterday', or 'Today'."),
+			),
+			mcp.WithString("filter_date_on",
+				mcp.Description("Only messages sent on a specific date. Accepts 'YYYY-MM-DD' (e.g. '2023-10-01'), 'July', 'Yesterday', or 'Today'."),
+			),
+			mcp.WithString("filter_date_during",
+				mcp.Description("Only messages sent during a named period, e.g. 'July', 'Yesterday', or 'Today'."),
+			),
+			mcp.WithBoolean("filter_threads_only",
+				mcp.Description("If true, return only messages from threads. Default is false."),
+			),
+			mcp.WithString("filter_has",
+				mcp.Description("Only messages containing a given element: 'link', 'reaction', 'pin', 'file', or an emoji name like ':eyes:'. Maps to Slack's has: search modifier."),
+			),
+			mcp.WithString("cursor",
+				mcp.DefaultString(""),
+				mcp.Description(descCursor),
+			),
+			mcp.WithNumber("limit",
+				mcp.DefaultNumber(defaultSearchMessagesLimit),
+				mcp.Description(fmt.Sprintf("Maximum number of results, an integer between 1 and %d. Default is %d.", maxSearchMessagesLimit, defaultSearchMessagesLimit)),
+			),
+			mcp.WithString("sort",
+				mcp.DefaultString("score"),
+				mcp.Description("Sort order: 'score' (default, relevance) or 'timestamp' (most recent first)."),
+			),
+			detailOption(),
+		}},
+	}
 }

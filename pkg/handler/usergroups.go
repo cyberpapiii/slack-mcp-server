@@ -78,7 +78,6 @@ func NewUsergroupsHandler(api UsergroupsAPI, identity func() provider.ProviderId
 }
 
 func (h *UsergroupsHandler) UsergroupsListHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
 	includeUsers := request.GetBool("include_users", false)
 	includeCount := request.GetBool("include_count", true)
 	includeDisabled := request.GetBool("include_disabled", false)
@@ -106,7 +105,6 @@ func (h *UsergroupsHandler) UsergroupsListHandler(ctx context.Context, request m
 }
 
 func (h *UsergroupsHandler) UsergroupsCreateHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
 	name := request.GetString("name", "")
 	if name == "" {
 		return nil, invalidArguments("name is required")
@@ -140,7 +138,6 @@ func (h *UsergroupsHandler) UsergroupsCreateHandler(ctx context.Context, request
 }
 
 func (h *UsergroupsHandler) UsergroupsUpdateHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
 	usergroupID := request.GetString("usergroup_id", "")
 	if usergroupID == "" {
 		return nil, invalidArguments("usergroup_id is required")
@@ -184,7 +181,6 @@ func (h *UsergroupsHandler) UsergroupsUpdateHandler(ctx context.Context, request
 }
 
 func (h *UsergroupsHandler) UsergroupsUsersUpdateHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
 	usergroupID := request.GetString("usergroup_id", "")
 	if usergroupID == "" {
 		return nil, invalidArguments("usergroup_id is required")
@@ -244,7 +240,6 @@ func (h *UsergroupsHandler) currentUserID() (string, error) {
 }
 
 func (h *UsergroupsHandler) handleMyGroupMembership(ctx context.Context, currentUserID, usergroupID string, action membershipAction) (*mcp.CallToolResult, error) {
-
 	if usergroupID == "" {
 		return nil, invalidArguments("usergroup_id is required")
 	}
@@ -252,10 +247,10 @@ func (h *UsergroupsHandler) handleMyGroupMembership(ctx context.Context, current
 	members, err := h.api.GetUserGroupMembersContext(ctx, usergroupID)
 	if err != nil {
 		h.logger.Debug("GetUserGroupMembersContext failed", zap.Error(err))
-		return nil, err
+		return nil, readError(err)
 	}
 
-	h.logger.Debug("Current group members", zap.Int("count", len(members)), zap.Strings("members", members))
+	h.logger.Debug("Current group members", zap.Int("count", len(members)))
 
 	memberIndex := slices.Index(members, currentUserID)
 	isMember := memberIndex >= 0
@@ -319,18 +314,9 @@ func (h *UsergroupsHandler) handleListMyGroups(ctx context.Context, currentUserI
 
 	userGroupList := make([]UserGroup, 0)
 	for _, g := range groups {
-		isMember := false
-		for _, uid := range g.Users {
-			if uid == currentUserID {
-				isMember = true
-				break
-			}
+		if slices.Contains(g.Users, currentUserID) {
+			userGroupList = append(userGroupList, newUserGroupFromSlack(g))
 		}
-		if !isMember {
-			continue
-		}
-
-		userGroupList = append(userGroupList, newUserGroupFromSlack(g))
 	}
 
 	h.logger.Debug("Filtered to my groups", zap.Int("count", len(userGroupList)))
@@ -339,9 +325,6 @@ func (h *UsergroupsHandler) handleListMyGroups(ctx context.Context, currentUserI
 }
 
 func parseCommaSeparatedList(s string) []string {
-	if s == "" {
-		return nil
-	}
 	parts := strings.Split(s, ",")
 	result := make([]string, 0, len(parts))
 	for _, p := range parts {

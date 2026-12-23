@@ -4,14 +4,34 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
+	"github.com/korotovsky/slack-mcp-server/pkg/provider"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/slack-go/slack"
 	slackGoUtil "github.com/takara2314/slack-go-util"
 	"go.uber.org/zap"
 )
+
+// PostingAPI is the Slack side of conversations_add_message and
+// conversations_draft_message.
+type PostingAPI interface {
+	Identity() provider.ProviderIdentity
+	PostMessageContext(ctx context.Context, channelID string, options ...slack.MsgOption) (string, string, error)
+	MarkConversationContext(ctx context.Context, channel, ts string) error
+}
+
+type PostingHandler struct {
+	api          PostingAPI
+	messages     MessagePipeline
+	logger       *zap.Logger
+	settings     Settings
+	availability Availability
+}
+
+func NewPostingHandler(api PostingAPI, messages MessagePipeline, logger *zap.Logger, settings Settings, availability Availability) *PostingHandler {
+	return &PostingHandler{api: api, messages: messages, logger: logger, settings: settings, availability: availability}
+}
 
 type addMessageParams struct {
 	channel     string
@@ -21,12 +41,6 @@ type addMessageParams struct {
 	blocks      []slack.Block
 }
 
-type reactionRow struct {
-	Emoji string `csv:"Emoji"`
-	Count int    `csv:"Count"`
-	Users string `csv:"Users"`
-}
-
 func formatThreadTs(threadTs string) string {
 	if threadTs == "" {
 		return "(top-level message)"
@@ -34,10 +48,10 @@ func formatThreadTs(threadTs string) string {
 	return threadTs
 }
 
-func (ch *ConversationsHandler) ConversationsAddMessageHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	params, err := ch.parseParamsToolAddMessage(ctx, request)
+func (h *PostingHandler) ConversationsAddMessageHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	params, err := h.parseParamsToolAddMessage(ctx, request)
 	if err != nil {
-		ch.logger.Debug("Failed to parse add-message params", zap.Error(err))
+		h.logger.Debug("Failed to parse add-message params", zap.Error(err))
 		return nil, err
 	}
 
@@ -52,19 +66,19 @@ func (ch *ConversationsHandler) ConversationsAddMessageHandler(ctx context.Conte
 			options = append(options, slack.MsgOptionText(params.text, false))
 		}
 	} else {
-		options = append(options, ch.messageBody(params).options...)
+		options = append(options, h.messageBody(params).options...)
 	}
 
-	options = append(options, ch.settings.unfurlOptions(params.text, params.blocks, ch.logger)...)
+	options = append(options, h.settings.unfurlOptions(params.text, params.blocks, h.logger)...)
 
-	ch.logger.Debug("Posting Slack message",
+	h.logger.Debug("Posting Slack message",
 		zap.String("channel", params.channel),
 		zap.String("thread_ts", params.threadTs),
 		zap.String("content_type", params.contentType),
 	)
-	respChannel, respTimestamp, err := ch.api.PostMessageContext(ctx, params.channel, options...)
+	respChannel, respTimestamp, err := h.api.PostMessageContext(ctx, params.channel, options...)
 	if err != nil {
-		ch.logger.Debug("Slack PostMessageContext failed", zap.Error(err))
+		h.logger.Debug("Slack PostMessageContext failed", zap.Error(err))
 		return nil, err
 	}
 
@@ -75,9 +89,9 @@ func (ch *ConversationsHandler) ConversationsAddMessageHandler(ctx context.Conte
 	// The message is already posted, so a failed mark is reported, not
 	// returned as an error a caller would retry into a duplicate post. A bot
 	// has no read state to mark.
-	if ch.settings.MarkAfterPost && ch.api.Identity().IsUser() {
-		if err := ch.api.MarkConversationContext(ctx, params.channel, respTimestamp); err != nil {
-			ch.logger.Debug("Slack MarkConversationContext failed", zap.Error(err))
+	if h.settings.MarkAfterPost && h.api.Identity().IsUser() {
+		if err := h.api.MarkConversationContext(ctx, params.channel, respTimestamp); err != nil {
+			h.logger.Debug("Slack MarkConversationContext failed", zap.Error(err))
 			posted += fmt.Sprintf(". Warning: marking the channel read failed: %v", err)
 		}
 	}
@@ -85,19 +99,19 @@ func (ch *ConversationsHandler) ConversationsAddMessageHandler(ctx context.Conte
 }
 
 // ConversationsDraftMessageHandler validates and formats a message without sending.
-func (ch *ConversationsHandler) ConversationsDraftMessageHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (h *PostingHandler) ConversationsDraftMessageHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	if request.GetString("text", "") == "" {
 		return nil, invalidArguments("text is required and must not be empty")
 	}
-	params, err := ch.parseMessageParams(ctx, request)
+	params, err := h.parseMessageParams(ctx, request)
 	if err != nil {
-		ch.logger.Debug("Failed to parse draft-message params", zap.Error(err))
+		h.logger.Debug("Failed to parse draft-message params", zap.Error(err))
 		return nil, err
 	}
 
-	formatStatus := ch.messageBody(params).format
+	formatStatus := h.messageBody(params).format
 
-	sendability := ch.sendStatus(params.channel)
+	sendability := h.sendStatus(params.channel)
 
 	// Labeled sections avoid delimiter ambiguity when message text looks similar.
 	preview := fmt.Sprintf("[Draft message preview]\n"+
@@ -113,99 +127,10 @@ func (ch *ConversationsHandler) ConversationsDraftMessageHandler(ctx context.Con
 		formatStatus,
 		sendability,
 		params.text,
-		ch.availability.toolHint(capability.ConversationsAddMessage, "\nTo send this message, use %s with the same parameters.", ""),
+		h.availability.toolHint(capability.ConversationsAddMessage, "\nTo send this message, use %s with the same parameters.", ""),
 	)
 
 	return mcp.NewToolResultText(preview), nil
-}
-
-func (ch *ConversationsHandler) ReactionsAddHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	item, emoji, err := ch.reactionTarget(ctx, capability.ReactionsAdd, request)
-	if err != nil {
-		return nil, err
-	}
-	if err := ch.api.AddReactionContext(ctx, emoji, item); err != nil {
-		return nil, err
-	}
-	fallback := fmt.Sprintf("Successfully added :%s: reaction to message %s in channel %s", emoji, item.Timestamp, item.Channel)
-	return NewStructuredResult(ActionData{Action: "add_reaction", Status: "added", ChannelID: item.Channel, MessageID: item.Timestamp}, slackMeta(), fallback), nil
-}
-
-func (ch *ConversationsHandler) ReactionsRemoveHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	item, emoji, err := ch.reactionTarget(ctx, capability.ReactionsRemove, request)
-	if err != nil {
-		return nil, err
-	}
-	if err := ch.api.RemoveReactionContext(ctx, emoji, item); err != nil {
-		return nil, err
-	}
-	fallback := fmt.Sprintf("Successfully removed :%s: reaction from message %s in channel %s", emoji, item.Timestamp, item.Channel)
-	return NewStructuredResult(ActionData{Action: "remove_reaction", Status: "removed", ChannelID: item.Channel, MessageID: item.Timestamp}, slackMeta(), fallback), nil
-}
-
-// pins.add and pins.remove take the channel as their own argument and read
-// only the timestamp from the item.
-func (ch *ConversationsHandler) PinsAddHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	channel, timestamp, err := ch.messageTarget(ctx, capability.PinsAdd, request)
-	if err != nil {
-		return nil, err
-	}
-	if err := ch.api.AddPinContext(ctx, channel, slack.ItemRef{Timestamp: timestamp}); err != nil && !isSlackError(err, "already_pinned") {
-		return nil, err
-	}
-	fallback := fmt.Sprintf("Pinned message %s in channel %s", timestamp, channel)
-	return NewStructuredResult(ActionData{Action: "pin", Status: "pinned", ChannelID: channel, MessageID: timestamp}, slackMeta(), fallback), nil
-}
-
-func (ch *ConversationsHandler) PinsRemoveHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	channel, timestamp, err := ch.messageTarget(ctx, capability.PinsRemove, request)
-	if err != nil {
-		return nil, err
-	}
-	if err := ch.api.RemovePinContext(ctx, channel, slack.ItemRef{Timestamp: timestamp}); err != nil && !isSlackError(err, "no_pin") {
-		return nil, err
-	}
-	fallback := fmt.Sprintf("Unpinned message %s in channel %s", timestamp, channel)
-	return NewStructuredResult(ActionData{Action: "unpin", Status: "unpinned", ChannelID: channel, MessageID: timestamp}, slackMeta(), fallback), nil
-}
-
-// Reading the message includes reactions without requiring reactions:read.
-func (ch *ConversationsHandler) ReactionsGetHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	rawChannel := request.GetString("channel_id", "")
-	if rawChannel == "" {
-		return nil, invalidArguments("channel_id is required")
-	}
-	channel, err := ch.messages.channelID(ctx, rawChannel)
-	if err != nil {
-		ch.logger.Debug("Channel not found", zap.String("channel", rawChannel), zap.Error(err))
-		return nil, err
-	}
-
-	timestamp := request.GetString("timestamp", "")
-	if timestamp == "" {
-		return nil, invalidArguments("timestamp is required")
-	}
-
-	ch.logger.Debug("Fetching reactions for message",
-		zap.String("channel", channel),
-		zap.String("timestamp", timestamp),
-	)
-
-	msg, err := ch.messages.message(ctx, channel, timestamp)
-	if err != nil {
-		return nil, err
-	}
-
-	rows := make([]reactionRow, 0, len(msg.Reactions))
-	for _, r := range msg.Reactions {
-		rows = append(rows, reactionRow{
-			Emoji: r.Name,
-			Count: r.Count,
-			Users: strings.Join(r.Users, ";"),
-		})
-	}
-
-	return csvResult("", slackMeta(), &rows)
 }
 
 // messageBody is how a message's text goes to Slack, and how the draft
@@ -216,14 +141,14 @@ type messageBody struct {
 	format  string
 }
 
-func (ch *ConversationsHandler) messageBody(params *addMessageParams) messageBody {
+func (h *PostingHandler) messageBody(params *addMessageParams) messageBody {
 	plain := []slack.MsgOption{slack.MsgOptionDisableMarkdown(), slack.MsgOptionText(params.text, false)}
 	if params.contentType == "text/plain" {
 		return messageBody{options: plain, format: "plain_text"}
 	}
 	blocks, err := slackGoUtil.ConvertMarkdownTextToBlocks(params.text)
 	if err != nil {
-		ch.logger.Warn("Markdown parsing error", zap.Error(err))
+		h.logger.Warn("Markdown parsing error", zap.Error(err))
 		return messageBody{options: plain, format: "plain_text (markdown parse failed, will send as plain text)"}
 	}
 	return messageBody{options: []slack.MsgOption{slack.MsgOptionBlocks(blocks...)}, format: fmt.Sprintf("markdown (%d block(s))", len(blocks))}
@@ -232,18 +157,13 @@ func (ch *ConversationsHandler) messageBody(params *addMessageParams) messageBod
 // parseMessageParams reads what conversations_add_message and
 // conversations_draft_message share: the destination, thread, text and
 // content type.
-func (ch *ConversationsHandler) parseMessageParams(ctx context.Context, request mcp.CallToolRequest) (*addMessageParams, error) {
-	if err := signpostFileParam(request, ch.availability); err != nil {
+func (h *PostingHandler) parseMessageParams(ctx context.Context, request mcp.CallToolRequest) (*addMessageParams, error) {
+	if err := signpostFileParam(request, h.availability); err != nil {
 		return nil, err
 	}
 
-	channel := request.GetString("channel_id", "")
-	if channel == "" {
-		return nil, invalidArguments("channel_id must be a string")
-	}
-	channel, err := ch.messages.channelID(ctx, channel)
+	channel, err := h.messages.requiredChannel(ctx, request)
 	if err != nil {
-		ch.logger.Debug("Channel not found", zap.String("channel", channel), zap.Error(err))
 		return nil, err
 	}
 
@@ -265,12 +185,12 @@ func (ch *ConversationsHandler) parseMessageParams(ctx context.Context, request 
 	}, nil
 }
 
-func (ch *ConversationsHandler) parseParamsToolAddMessage(ctx context.Context, request mcp.CallToolRequest) (*addMessageParams, error) {
-	params, err := ch.parseMessageParams(ctx, request)
+func (h *PostingHandler) parseParamsToolAddMessage(ctx context.Context, request mcp.CallToolRequest) (*addMessageParams, error) {
+	params, err := h.parseMessageParams(ctx, request)
 	if err != nil {
 		return nil, err
 	}
-	if err := ch.settings.requireChannel(capability.ConversationsAddMessage, params.channel); err != nil {
+	if err := h.settings.requireChannel(capability.ConversationsAddMessage, params.channel); err != nil {
 		return nil, err
 	}
 
@@ -307,35 +227,51 @@ func invalidBlocks(err error) error {
 	return &ToolError{Code: codeInvalidArguments, Message: "blocks must be valid Slack Block Kit JSON: " + err.Error(), Cause: err}
 }
 
-func (ch *ConversationsHandler) reactionTarget(ctx context.Context, tool string, request mcp.CallToolRequest) (slack.ItemRef, string, error) {
-	channel, timestamp, err := ch.messageTarget(ctx, tool, request)
-	if err != nil {
-		return slack.ItemRef{}, "", err
+// sendStatus reports whether conversations_add_message would accept a
+// message to the given channel, for the conversations_draft_message preview.
+func (h *PostingHandler) sendStatus(channel string) string {
+	if !h.availability.servesName(capability.ConversationsAddMessage) {
+		return "not available"
 	}
-	emoji := strings.Trim(request.GetString("emoji", ""), ":")
-	if emoji == "" {
-		return slack.ItemRef{}, "", invalidArguments("emoji is required")
+	if h.settings.requireChannel(capability.ConversationsAddMessage, channel) != nil {
+		return "not available for this channel"
 	}
-	return slack.ItemRef{Channel: channel, Timestamp: timestamp}, emoji, nil
+	return "available"
 }
 
-// messageTarget reads the channel_id and timestamp of the message a write
-// acts on, resolving a channel name and checking the tool's allowlist.
-func (ch *ConversationsHandler) messageTarget(ctx context.Context, tool string, request mcp.CallToolRequest) (string, string, error) {
-	channel := request.GetString("channel_id", "")
-	if channel == "" {
-		return "", "", invalidArguments("channel_id is required")
+func (h *PostingHandler) Tools() []ToolDef {
+	return []ToolDef{
+		{Name: capability.ConversationsAddMessage, Run: h.ConversationsAddMessageHandler, Options: []mcp.ToolOption{
+			mcp.WithDescription("Post a text-only message to a channel or DM by channel_id. Pass thread_ts to reply in a thread. This tool cannot attach files; to post a message with a file, use files_upload with channel_id and initial_comment instead."),
+			channelOption(),
+			mcp.WithString("thread_ts",
+				mcp.Description("Timestamp of an existing message, in format 1234567890.123456, identifying the thread to reply in. Omit to post to the channel itself."),
+			),
+			mcp.WithString("text",
+				mcp.Description("Message text in specified content_type format. Example: 'Hello, world!' for text/plain or '# Hello, world!' for text/markdown."),
+			),
+			mcp.WithString("content_type",
+				mcp.DefaultString("text/markdown"),
+				mcp.Description("Content type of the message. Default is 'text/markdown'. Allowed values: 'text/markdown', 'text/plain'. Ignored when blocks is provided."),
+			),
+			mcp.WithString("blocks",
+				mcp.Description("Raw Slack Block Kit JSON array for rich message formatting (rich_text lists, code blocks, etc.). When provided, this takes precedence over text/content_type for rendering. The text parameter becomes the notification fallback text."),
+			),
+		}},
+		{Name: capability.ConversationsDraftMessage, Run: h.ConversationsDraftMessageHandler, Options: []mcp.ToolOption{
+			mcp.WithDescription("Preview how a message would render and whether it could be sent; nothing is saved or sent. Send it with conversations_add_message, or with files_upload if it needs a file attached; to save a Slack draft use drafts_create."),
+			channelOption(),
+			mcp.WithString("thread_ts",
+				mcp.Description("Timestamp of an existing message, in format 1234567890.123456, identifying the thread the draft replies to. Omit to draft for the channel itself."),
+			),
+			mcp.WithString("text",
+				mcp.Required(),
+				mcp.Description("Message text in specified content_type format. Example: 'Hello, world!' for text/plain or '# Hello, world!' for text/markdown."),
+			),
+			mcp.WithString("content_type",
+				mcp.DefaultString("text/markdown"),
+				mcp.Description("Content type of the message. Default is 'text/markdown'. Allowed values: 'text/markdown', 'text/plain'."),
+			),
+		}},
 	}
-	channel, err := ch.messages.channelID(ctx, channel)
-	if err != nil {
-		return "", "", err
-	}
-	if err := ch.settings.requireChannel(tool, channel); err != nil {
-		return "", "", err
-	}
-	timestamp := request.GetString("timestamp", "")
-	if timestamp == "" {
-		return "", "", invalidArguments("timestamp is required")
-	}
-	return channel, timestamp, nil
 }

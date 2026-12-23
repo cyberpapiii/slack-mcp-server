@@ -61,7 +61,6 @@ func SettingsFromEnv(getenv func(string) string) (Settings, error) {
 	return settings, nil
 }
 
-// The values of a message tool's `detail` parameter.
 const (
 	detailStandard = "standard"
 	detailFull     = "full"

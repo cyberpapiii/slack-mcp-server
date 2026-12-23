@@ -14,6 +14,12 @@ import (
 
 var channelNamePattern = regexp.MustCompile(`^[a-z0-9_-]{1,80}$`)
 
+// The rule channelNamePattern checks, as the schemas and the error state it.
+const (
+	descChannelNameRule = "1 to 80 lowercase letters, numbers, hyphens, or underscores."
+	errChannelNameRule  = "name must be 1-80 lowercase letters, numbers, hyphens, or underscores"
+)
+
 // maxTopicRunes is the longest topic or purpose Slack accepts.
 const maxTopicRunes = 250
 
@@ -56,7 +62,7 @@ func (h *ChannelMutationHandler) ConversationsRenameHandler(ctx context.Context,
 		return nil, invalidArguments("name is required and must not be empty")
 	}
 	if !channelNamePattern.MatchString(name) {
-		return nil, invalidArguments("name must be 1-80 lowercase letters, numbers, hyphens, or underscores")
+		return nil, invalidArguments(errChannelNameRule)
 	}
 	state, err := h.service.Rename(ctx, channelID, name)
 	return mutationResult("rename", state, err)
@@ -114,7 +120,7 @@ func (h *ChannelMutationHandler) ConversationsArchiveHandler(ctx context.Context
 	}
 	preparation, err := h.service.PrepareArchive(ctx, channelID)
 	if err != nil {
-		return nil, err
+		return nil, readError(err)
 	}
 	arguments := struct {
 		ChannelID string `json:"channel_id"`
@@ -148,7 +154,7 @@ func (h *ChannelMutationHandler) Tools() []ToolDef {
 		{Name: capability.ChannelsRename, Run: h.ConversationsRenameHandler, Options: []mcp.ToolOption{
 			mcp.WithDescription("Rename one ordinary channel."),
 			mcp.WithString("channel_id", mcp.Required(), mcp.Description(descChannelIDRaw)),
-			mcp.WithString("name", mcp.Required(), mcp.Description("New channel name, 1 to 80 lowercase letters, numbers, hyphens, or underscores.")),
+			mcp.WithString("name", mcp.Required(), mcp.Description("New channel name, "+descChannelNameRule)),
 		}},
 		{Name: capability.ChannelsSetTopic, Run: h.ConversationsSetTopicHandler, Options: []mcp.ToolOption{
 			mcp.WithDescription("Set or clear one ordinary channel topic."),

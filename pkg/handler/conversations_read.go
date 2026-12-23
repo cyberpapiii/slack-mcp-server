@@ -8,13 +8,42 @@ import (
 	"strings"
 	"time"
 
+	"github.com/korotovsky/slack-mcp-server/pkg/capability"
 	"github.com/korotovsky/slack-mcp-server/pkg/text"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/slack-go/slack"
 	"go.uber.org/zap"
 )
 
-const defaultConversationsNumericLimit = 50
+type historyFetcher interface {
+	GetConversationHistoryContext(ctx context.Context, params *slack.GetConversationHistoryParameters) (*slack.GetConversationHistoryResponse, error)
+}
+
+// HistoryAPI is the Slack side of conversations_history,
+// conversations_replies and conversations_get_message.
+type HistoryAPI interface {
+	historyFetcher
+	GetConversationRepliesContext(ctx context.Context, params *slack.GetConversationRepliesParameters) ([]slack.Message, bool, string, error)
+}
+
+type HistoryHandler struct {
+	api      HistoryAPI
+	messages MessagePipeline
+	logger   *zap.Logger
+	settings Settings
+}
+
+func NewHistoryHandler(api HistoryAPI, messages MessagePipeline, logger *zap.Logger, settings Settings) *HistoryHandler {
+	return &HistoryHandler{api: api, messages: messages, logger: logger, settings: settings}
+}
+
+const (
+	defaultConversationsNumericLimit = 50
+	maxConversationsNumericLimit     = 1000
+	// maxMessagesPerFetch is the most timestamps one conversations_get_message
+	// call takes.
+	maxMessagesPerFetch = 20
+)
 
 type conversationParams struct {
 	mode     text.OutputMode
@@ -28,43 +57,38 @@ type conversationParams struct {
 	delta    bool
 }
 
-func (ch *ConversationsHandler) ConversationsGetMessageHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	rawChannel := request.GetString("channel_id", "")
-	if rawChannel == "" {
-		return nil, invalidArguments("channel_id is required")
-	}
+func (h *HistoryHandler) ConversationsGetMessageHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	timestamp := request.GetString("timestamp", "")
 	if timestamp == "" {
 		return nil, invalidArguments("timestamp is required")
 	}
-	mode, err := ch.settings.outputMode(request)
+	mode, err := h.settings.outputMode(request)
 	if err != nil {
 		return nil, err
 	}
-	channel, err := ch.messages.channelID(ctx, rawChannel)
+	channel, err := h.messages.requiredChannel(ctx, request)
 	if err != nil {
-		ch.logger.Debug("Channel not found", zap.String("channel", rawChannel), zap.Error(err))
 		return nil, err
 	}
 
 	if strings.Contains(timestamp, ",") {
-		return ch.getMessages(ctx, channel, timestamp, mode)
+		return h.getMessages(ctx, channel, timestamp, mode)
 	}
-	msg, err := ch.messages.message(ctx, channel, timestamp)
+	msg, err := h.messages.message(ctx, channel, timestamp)
 	if err != nil {
 		return nil, err
 	}
 
-	messages := ch.messages.rows(ctx, []slack.Message{msg}, channel, true, mode)
-	return marshalMessagesToCSV(messages, ch.messages.render(mode, slackMeta()))
+	messages := h.messages.rows(ctx, []slack.Message{msg}, channel, true, mode)
+	return marshalMessagesToCSV(messages, h.messages.render(mode, slackMeta()))
 }
 
 var slackTimestamp = regexp.MustCompile(`^[0-9]{10}\.[0-9]{6}$`)
 
-func (ch *ConversationsHandler) getMessages(ctx context.Context, channel, raw string, mode text.OutputMode) (*mcp.CallToolResult, error) {
-	timestamps := strings.SplitN(raw, ",", 21)
-	if len(timestamps) > 20 {
-		return nil, invalidArguments("at most 20 timestamps per call")
+func (h *HistoryHandler) getMessages(ctx context.Context, channel, raw string, mode text.OutputMode) (*mcp.CallToolResult, error) {
+	timestamps := strings.SplitN(raw, ",", maxMessagesPerFetch+1)
+	if len(timestamps) > maxMessagesPerFetch {
+		return nil, invalidArguments(fmt.Sprintf("at most %d timestamps per call", maxMessagesPerFetch))
 	}
 	for i, ts := range timestamps {
 		timestamps[i] = strings.TrimSpace(ts)
@@ -72,8 +96,8 @@ func (ch *ConversationsHandler) getMessages(ctx context.Context, channel, raw st
 			return nil, invalidArguments("timestamps must be in format 1234567890.123456")
 		}
 	}
-	msgs, errs := fetchInOrder(ctx, len(timestamps), fanOutWorkers, func(ctx context.Context, i int) (slack.Message, error) {
-		return ch.messages.message(ctx, channel, timestamps[i])
+	msgs, errs := fetchInOrder(ctx, len(timestamps), func(ctx context.Context, i int) (slack.Message, error) {
+		return h.messages.message(ctx, channel, timestamps[i])
 	}, nil)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -87,18 +111,18 @@ func (ch *ConversationsHandler) getMessages(ctx context.Context, channel, raw st
 	}
 	meta := slackMeta()
 	if failed > 0 {
-		meta = SlackResultMeta("", true, fmt.Sprintf("%d of %d requested messages unavailable", failed, len(msgs)))
+		meta = SlackResultMeta("", fmt.Sprintf("%d of %d requested messages unavailable", failed, len(msgs)))
 	}
-	return marshalMessagesToCSV(ch.messages.rows(ctx, msgs, channel, true, mode), ch.messages.render(mode, meta))
+	return marshalMessagesToCSV(h.messages.rows(ctx, msgs, channel, true, mode), h.messages.render(mode, meta))
 }
 
-func (ch *ConversationsHandler) ConversationsHistoryHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	params, err := ch.parseParamsToolConversations(ctx, request)
+func (h *HistoryHandler) ConversationsHistoryHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	params, err := h.parseParamsToolConversations(ctx, request)
 	if err != nil {
-		ch.logger.Debug("Failed to parse history params", zap.Error(err))
+		h.logger.Debug("Failed to parse history params", zap.Error(err))
 		return nil, err
 	}
-	history, err := ch.api.GetConversationHistoryContext(ctx, &slack.GetConversationHistoryParameters{
+	history, err := h.api.GetConversationHistoryContext(ctx, &slack.GetConversationHistoryParameters{
 		ChannelID: params.channel,
 		Limit:     params.limit,
 		Oldest:    params.oldest,
@@ -108,18 +132,18 @@ func (ch *ConversationsHandler) ConversationsHistoryHandler(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	return ch.conversationPage(ctx, params, history.Messages, history.HasMore, history.ResponseMetaData.NextCursor)
+	return h.conversationPage(ctx, params, history.Messages, history.HasMore, history.ResponseMetaData.NextCursor)
 }
 
-func (ch *ConversationsHandler) ConversationsRepliesHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	params, err := ch.parseParamsToolConversations(ctx, request)
+func (h *HistoryHandler) ConversationsRepliesHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	params, err := h.parseParamsToolConversations(ctx, request)
 	if err != nil {
-		ch.logger.Debug("Failed to parse replies params", zap.Error(err))
+		h.logger.Debug("Failed to parse replies params", zap.Error(err))
 		return nil, err
 	}
 	threadTs := request.GetString("thread_ts", "")
 	if threadTs == "" {
-		ch.logger.Debug("thread_ts not provided for replies", zap.String("thread_ts", threadTs))
+		h.logger.Debug("thread_ts not provided for replies", zap.String("thread_ts", threadTs))
 		return nil, invalidArguments("thread_ts must be a string")
 	}
 
@@ -131,16 +155,16 @@ func (ch *ConversationsHandler) ConversationsRepliesHandler(ctx context.Context,
 		Latest:    params.latest,
 		Cursor:    params.cursor,
 	}
-	replies, hasMore, nextCursor, err := ch.api.GetConversationRepliesContext(ctx, &repliesParams)
+	replies, hasMore, nextCursor, err := h.api.GetConversationRepliesContext(ctx, &repliesParams)
 	if err != nil {
-		ch.logger.Debug("GetConversationRepliesContext failed", zap.Error(err))
+		h.logger.Debug("GetConversationRepliesContext failed", zap.Error(err))
 		return nil, err
 	}
 
-	return ch.conversationPage(ctx, params, replies, hasMore, nextCursor)
+	return h.conversationPage(ctx, params, replies, hasMore, nextCursor)
 }
 
-func (ch *ConversationsHandler) conversationPage(ctx context.Context, params *conversationParams, page []slack.Message, hasMore bool, nextCursor string) (*mcp.CallToolResult, error) {
+func (h *HistoryHandler) conversationPage(ctx context.Context, params *conversationParams, page []slack.Message, hasMore bool, nextCursor string) (*mcp.CallToolResult, error) {
 	if params.delta {
 		// Slack may include the thread parent outside the requested range.
 		// Do not mutate a shared provider response.
@@ -152,24 +176,18 @@ func (ch *ConversationsHandler) conversationPage(ctx context.Context, params *co
 		}
 		page = filtered
 	}
-	messages := ch.messages.rows(ctx, page, params.channel, params.activity, params.mode)
+	messages := h.messages.rows(ctx, page, params.channel, params.activity, params.mode)
 	if !hasMore && !params.delta {
 		nextCursor = ""
 	}
-	meta := SlackResultMeta(nextCursor, false, "")
+	meta := SlackResultMeta(nextCursor)
 	if hasMore && nextCursor == "" {
-		meta = SlackResultMeta("", true, "Slack indicated more messages without a cursor; narrow the timestamp window")
+		meta = SlackResultMeta("", "Slack indicated more messages without a cursor; narrow the timestamp window")
 	}
-	return boundedMessages(messages, ch.messages.render(params.mode, meta), params.budget)
+	return boundedMessages(messages, h.messages.render(params.mode, meta), params.budget)
 }
 
-func (ch *ConversationsHandler) parseParamsToolConversations(ctx context.Context, request mcp.CallToolRequest) (*conversationParams, error) {
-	channel := request.GetString("channel_id", "")
-	if channel == "" {
-		ch.logger.Debug("channel_id missing in conversations params")
-		return nil, invalidArguments("channel_id must be a string")
-	}
-
+func (h *HistoryHandler) parseParamsToolConversations(ctx context.Context, request mcp.CallToolRequest) (*conversationParams, error) {
 	params := &conversationParams{cursor: request.GetString("cursor", ""), activity: request.GetBool("include_activity_messages", false)}
 	var err error
 	// A cursor carries its own position and takes precedence over any limit.
@@ -200,11 +218,11 @@ func (ch *ConversationsHandler) parseParamsToolConversations(ctx context.Context
 		}
 		params.oldest, params.latest, params.delta = since, before, true
 	}
-	params.channel, err = ch.messages.channelID(ctx, channel)
+	params.channel, err = h.messages.requiredChannel(ctx, request)
 	if err != nil {
 		return nil, err
 	}
-	params.mode, err = ch.settings.outputMode(request)
+	params.mode, err = h.settings.outputMode(request)
 	if err != nil {
 		return nil, err
 	}
@@ -219,8 +237,8 @@ func limitByNumeric(limit string) (int, error) {
 	if err != nil {
 		return 0, invalidArguments(fmt.Sprintf("invalid limit %q: use a number of messages (e.g. 50) or a time range such as 6h, 1d, 1w, or 1m", limit))
 	}
-	if n < 1 || n > 1000 {
-		return 0, invalidArguments("numeric limit must be between 1 and 1000")
+	if n < 1 || n > maxConversationsNumericLimit {
+		return 0, invalidArguments(fmt.Sprintf("numeric limit must be between 1 and %d", maxConversationsNumericLimit))
 	}
 	return n, nil
 }
@@ -255,4 +273,50 @@ func limitByExpression(limit string, now time.Time) (slackLimit int, oldest, lat
 	latest = fmt.Sprintf("%d.000000", now.Unix())
 	oldest = fmt.Sprintf("%d.000000", oldestTime.Unix())
 	return 100, oldest, latest, nil
+}
+
+func (h *HistoryHandler) Tools() []ToolDef {
+	channel := channelOption()
+	activity := mcp.WithBoolean("include_activity_messages", mcp.Description("If true, include activity messages such as 'channel_join' or 'channel_leave'. Default is false."), mcp.DefaultBool(false))
+	cursor := cursorOption()
+	since := mcp.WithString("since_ts", mcp.Description("Exclusive lower Slack timestamp (1234567890.123456). New messages only, not edits or deletions. Repeat bounds with cursor. Use numeric limit."))
+	before := mcp.WithString("before_ts", mcp.Description("Exclusive upper Slack timestamp (1234567890.123456). Repeat bounds with cursor. Use numeric limit."))
+	budget := budgetOption()
+	return []ToolDef{
+		{Name: capability.ConversationsHistory, Run: h.ConversationsHistoryHandler, Options: []mcp.ToolOption{
+			mcp.WithDescription("Fetch messages from a channel or DM by channel_id. Returns CSV; a #next_cursor line means more messages exist."),
+			channel,
+			activity,
+			cursor, since, before, budget,
+			mcp.WithString("limit",
+				mcp.DefaultString(fmt.Sprint(defaultConversationsNumericLimit)),
+				mcp.Description(fmt.Sprintf("How much history to fetch: a number of messages (1–%d, default %d) or a time range ('6h' for the last 6 hours, '1d' for 1 day, '1w' for 1 week, '30d', '90d' which is the free-tier history limit). Ignored when 'cursor' is set.", maxConversationsNumericLimit, defaultConversationsNumericLimit)),
+			),
+			detailOption(),
+		}},
+		{Name: capability.ConversationsReplies, Run: h.ConversationsRepliesHandler, Options: []mcp.ToolOption{
+			mcp.WithDescription("Fetch a thread's messages by channel_id and thread_ts. Returns CSV; a #next_cursor line means more messages exist."),
+			channel,
+			mcp.WithString("thread_ts",
+				mcp.Required(),
+				mcp.Description("Timestamp of the thread's parent message, or of any message in the thread, in format 1234567890.123456."),
+			),
+			activity,
+			cursor, since, before, budget,
+			mcp.WithString("limit",
+				mcp.DefaultString(fmt.Sprint(defaultConversationsNumericLimit)),
+				mcp.Description(fmt.Sprintf("How many replies to fetch: a number of messages (1–%d, default %d) or a time range ('6h' for the last 6 hours, '1d' for 1 day, '30d', '90d' which is the free-tier history limit). Ignored when 'cursor' is set.", maxConversationsNumericLimit, defaultConversationsNumericLimit)),
+			),
+			detailOption(),
+		}},
+		{Name: capability.ConversationsGetMessage, Run: h.ConversationsGetMessageHandler, Options: []mcp.ToolOption{
+			mcp.WithDescription(fmt.Sprintf("Fetch one message or up to %d from one channel, in request order. Use the MsgID column from any compact CSV output as the timestamp, for example to re-fetch a message with detail: 'full' after an attachment-truncation receipt. Returns the same CSV format as conversations_history.", maxMessagesPerFetch)),
+			channel,
+			mcp.WithString("timestamp",
+				mcp.Required(),
+				mcp.Description(fmt.Sprintf("Exact timestamp, e.g. 1234567890.123456, or up to %d comma-separated timestamps.", maxMessagesPerFetch)),
+			),
+			detailOption(),
+		}},
+	}
 }

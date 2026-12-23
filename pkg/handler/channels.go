@@ -15,11 +15,20 @@ import (
 )
 
 type Channel struct {
-	ID          string `csv:"ID" json:"id" jsonschema:"Channel ID"`
-	Name        string `csv:"Name" json:"name" jsonschema:"Channel name"`
-	Topic       string `csv:"Topic" json:"topic,omitempty" jsonschema:"Channel topic"`
-	Purpose     string `csv:"Purpose" json:"purpose,omitempty" jsonschema:"Channel purpose"`
-	MemberCount int    `csv:"MemberCount" json:"member_count" jsonschema:"Number of members"`
+	ID          string `csv:"ID"`
+	Name        string `csv:"Name"`
+	Topic       string `csv:"Topic"`
+	Purpose     string `csv:"Purpose"`
+	MemberCount int    `csv:"MemberCount"`
+}
+
+// ChannelsAPI is the Slack side of channels_list, channels_me and
+// channels_starred.
+type ChannelsAPI interface {
+	Directory() *provider.Directory
+	ChannelsForUser(ctx context.Context, types []string, cursor string, limit int) ([]provider.Channel, string, error)
+	GetStarredChannelIDs(ctx context.Context, limit int) ([]string, error)
+	GetMutedChannels(ctx context.Context) (map[string]bool, error)
 }
 
 type ChannelsHandler struct {
@@ -31,14 +40,12 @@ func NewChannelsHandler(api ChannelsAPI, logger *zap.Logger) *ChannelsHandler {
 	return &ChannelsHandler{api: api, logger: logger}
 }
 
-// The values channels_list and channels_me accept, and their defaults.
 var (
 	defaultChannelTypes = []string{provider.PubChanType, provider.PrivateChanType}
 	queryTargets        = []string{"name", "topic", "purpose"}
 	channelSorts        = []string{"popularity"}
 )
 
-// limit bounds of channels_list and channels_me, and of channels_starred.
 const (
 	defaultChannelsLimit = 100
 	maxChannelsLimit     = 999
@@ -95,8 +102,7 @@ func (ch *ChannelsHandler) ChannelsResource(ctx context.Context, request mcp.Rea
 }
 
 func (ch *ChannelsHandler) ChannelsHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
-	sortType, err := parseChoice("sort", request.GetString("sort", ""), channelSorts, channelSorts[0])
+	_, err := parseChoice("sort", request.GetString("sort", ""), channelSorts, channelSorts[0])
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +132,7 @@ func (ch *ChannelsHandler) ChannelsHandler(ctx context.Context, request mcp.Call
 		ch.logger.Debug("Channels after keyword filter", zap.Int("count", len(channels)))
 	}
 
-	sortChannels(channels, sortType)
+	sortChannels(channels)
 	chans, nextcur, err := paginateChannels(channels, cursor, limit)
 	if err != nil {
 		ch.logger.Debug("Failed to paginate channels", zap.Error(err))
@@ -139,7 +145,7 @@ func (ch *ChannelsHandler) ChannelsHandler(ctx context.Context, request mcp.Call
 	)
 
 	channelList := channelRows(chans)
-	result, err := csvResult("", SlackResultMeta(nextcur, false, ""), &channelList)
+	result, err := csvResult("", SlackResultMeta(nextcur), &channelList)
 	if err != nil {
 		ch.logger.Error("Failed to marshal channels to CSV", zap.Error(err))
 		return nil, err
@@ -148,7 +154,6 @@ func (ch *ChannelsHandler) ChannelsHandler(ctx context.Context, request mcp.Call
 }
 
 func (ch *ChannelsHandler) ChannelsMeHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
 	channelTypes, err := parseChoices("channel_types", request.GetString("channel_types", ""), provider.AllChanTypes, defaultChannelTypes)
 	if err != nil {
 		return nil, err
@@ -162,7 +167,7 @@ func (ch *ChannelsHandler) ChannelsMeHandler(ctx context.Context, request mcp.Ca
 		return nil, fmt.Errorf("failed to fetch your channels: %w", err)
 	}
 	channelList := channelRows(channels)
-	return csvResult("", SlackResultMeta(nextCursor, false, ""), &channelList)
+	return csvResult("", SlackResultMeta(nextCursor), &channelList)
 }
 
 func filterChannelsByTypes(channels []provider.Channel, types []string) []provider.Channel {
@@ -184,7 +189,6 @@ type StarredChannel struct {
 }
 
 func (ch *ChannelsHandler) ChannelsStarredHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
 	channelTypesFilter, err := parseChoice("channel_types", request.GetString("channel_types", ""), categoryFilters, allCategories)
 	if err != nil {
 		return nil, err
@@ -256,11 +260,11 @@ func filterChannelsByQuery(channels []provider.Channel, query string, targets []
 	return result
 }
 
-// sortChannels orders the full list before pagination so a cursor walks the
-// same ordering the first page showed. Ties break on ID for stability.
-func sortChannels(channels []provider.Channel, sortType string) {
+// sortChannels orders the full list by popularity, channelSorts' one choice,
+// before pagination, so a cursor walks the ordering the first page showed.
+func sortChannels(channels []provider.Channel) {
 	sort.Slice(channels, func(i, j int) bool {
-		if sortType == "popularity" && channels[i].MemberCount != channels[j].MemberCount {
+		if channels[i].MemberCount != channels[j].MemberCount {
 			return channels[i].MemberCount > channels[j].MemberCount
 		}
 		return channels[i].ID < channels[j].ID
@@ -313,9 +317,7 @@ func (ch *ChannelsHandler) Tools() []ToolDef {
 				mcp.DefaultNumber(defaultChannelsLimit),
 				mcp.Description(fmt.Sprintf("Maximum number of items to return, an integer between 1 and %d. Default is %d.", maxChannelsLimit, defaultChannelsLimit)),
 			),
-			mcp.WithString("cursor",
-				mcp.Description(descCursor),
-			),
+			cursorOption(),
 			mcp.WithString("query",
 				mcp.Description("Optional keyword to filter channels. Case-insensitive substring match against the fields specified by query_targets. Example: 'marketing' returns channels like #marketing, #marketing-ops."),
 			),
@@ -333,9 +335,7 @@ func (ch *ChannelsHandler) Tools() []ToolDef {
 				mcp.DefaultNumber(defaultChannelsLimit),
 				mcp.Description(fmt.Sprintf("Maximum number of items to return (1-%d).", maxChannelsLimit)),
 			),
-			mcp.WithString("cursor",
-				mcp.Description(descCursor),
-			),
+			cursorOption(),
 		}},
 		{Name: capability.ChannelsStarred, Run: ch.ChannelsStarredHandler, Options: []mcp.ToolOption{
 			mcp.WithDescription("List channels and DMs the user has starred (bookmarked). Returns only that subset, not the full channel list."),

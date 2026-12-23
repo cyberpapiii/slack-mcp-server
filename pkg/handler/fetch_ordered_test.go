@@ -15,7 +15,7 @@ import (
 func TestUnitFetchInOrderKeepsIndexOrderWhenLaterFetchesFinishFirst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const n = 6
-		vals, errs := fetchInOrder(context.Background(), n, 4, func(_ context.Context, i int) (int, error) {
+		vals, errs := fetchInOrder(context.Background(), n, func(_ context.Context, i int) (int, error) {
 			// Force a later result to arrive before the first.
 			time.Sleep(time.Duration(n-i) * 10 * time.Millisecond)
 			if i == 2 {
@@ -40,7 +40,7 @@ func TestUnitFetchInOrderRunsConcurrentlyWithinTheWorkerBound(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var inFlight, peak atomic.Int32
 
-		fetchInOrder(context.Background(), 8, 4, func(context.Context, int) (struct{}, error) {
+		fetchInOrder(context.Background(), 2*fanOutWorkers, func(context.Context, int) (struct{}, error) {
 			now := inFlight.Add(1)
 			for {
 				old := peak.Load()
@@ -53,13 +53,13 @@ func TestUnitFetchInOrderRunsConcurrentlyWithinTheWorkerBound(t *testing.T) {
 			return struct{}{}, nil
 		}, nil)
 
-		assert.Equal(t, int32(4), peak.Load(), "never more than the worker bound in flight, and the bound is used")
+		assert.Equal(t, int32(fanOutWorkers), peak.Load(), "never more than the worker bound in flight, and the bound is used")
 	})
 }
 
 func TestUnitFetchInOrderReportsProgressOneAtATime(t *testing.T) {
 	var calls []int
-	fetchInOrder(context.Background(), 5, 3, func(context.Context, int) (int, error) {
+	fetchInOrder(context.Background(), 5, func(context.Context, int) (int, error) {
 		return 0, nil
 	}, func(finished int) {
 		// Unsynchronized append: the race detector fails the test if done
@@ -70,17 +70,19 @@ func TestUnitFetchInOrderReportsProgressOneAtATime(t *testing.T) {
 }
 
 func TestUnitFetchInOrderSkipsFetchesAfterCancel(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	var fetched atomic.Int32
-	_, errs := fetchInOrder(ctx, 10, 1, func(context.Context, int) (int, error) {
-		if fetched.Add(1) == 2 {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		var fetched atomic.Int32
+		_, errs := fetchInOrder(ctx, 3*fanOutWorkers, func(context.Context, int) (int, error) {
+			fetched.Add(1)
+			time.Sleep(time.Second)
 			cancel()
-		}
-		return 0, nil
-	}, nil)
+			return 0, nil
+		}, nil)
 
-	assert.Equal(t, int32(2), fetched.Load())
-	for _, err := range errs[2:] {
-		assert.ErrorIs(t, err, context.Canceled)
-	}
+		assert.Equal(t, int32(fanOutWorkers), fetched.Load(), "only the fetches in flight at the cancel ran")
+		for _, err := range errs[fanOutWorkers:] {
+			assert.ErrorIs(t, err, context.Canceled)
+		}
+	})
 }

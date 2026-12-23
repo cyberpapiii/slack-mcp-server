@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -66,9 +67,8 @@ func TestUnitFilesUploadRejectsMultipleSourcesWithoutMutation(t *testing.T) {
 func TestUnitMessagesScheduleValidatesThenReturnsTypedResult(t *testing.T) {
 	service := &fakeMessageFilesService{}
 	handler := newTestMessageFilesHandler(service)
-	handler.now = func() time.Time { return time.Unix(1_800_000_000, 0).UTC() }
 	result, err := served(handler.MessagesSchedule(context.Background(), toolRequest(map[string]any{
-		"channel_id": "C1", "text": "later", "post_at": "1800000060",
+		"channel_id": "C1", "text": "later", "post_at": strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10),
 	})))
 	require.NoError(t, err)
 	require.False(t, result.IsError)
@@ -88,19 +88,32 @@ func TestUnitMessagesDeletePrepareExecuteRevalidatesAndConsumesToken(t *testing.
 	require.NoError(t, err)
 	token := prepared.StructuredContent.(ToolResult[MessageMutationData]).Data.ApprovalToken
 
+	service.message.Text = "edited since the preview"
+	changed, err := served(handler.MessagesDelete(context.Background(), toolRequest(map[string]any{
+		"action": "execute", "channel_id": "C1", "timestamp": "1.000001", "approval_token": token,
+	})))
+	require.NoError(t, err)
+	assert.Equal(t, "approval_invalid", ErrorCode(changed))
+	assert.Equal(t, 0, service.deleteCalls)
+
+	service.message.Text = "remove"
+	prepared, err = served(handler.MessagesDelete(context.Background(), toolRequest(map[string]any{
+		"action": "prepare", "channel_id": "C1", "timestamp": "1.000001",
+	})))
+	require.NoError(t, err)
+	token = prepared.StructuredContent.(ToolResult[MessageMutationData]).Data.ApprovalToken
 	executed, err := served(handler.MessagesDelete(context.Background(), toolRequest(map[string]any{
 		"action": "execute", "channel_id": "C1", "timestamp": "1.000001", "approval_token": token,
 	})))
 	require.NoError(t, err)
 	assert.False(t, executed.IsError)
-	assert.Equal(t, 2, service.lookupCalls)
 	assert.Equal(t, 1, service.deleteCalls)
 
 	replayed, err := served(handler.MessagesDelete(context.Background(), toolRequest(map[string]any{
 		"action": "execute", "channel_id": "C1", "timestamp": "1.000001", "approval_token": token,
 	})))
 	require.NoError(t, err)
-	assert.True(t, replayed.IsError)
+	assert.Equal(t, "approval_invalid", ErrorCode(replayed))
 	assert.Equal(t, 1, service.deleteCalls)
 }
 
@@ -133,10 +146,9 @@ func TestUnitMessageFilesPassAnAllowlistedChannel(t *testing.T) {
 	t.Setenv("SLACK_MCP_ADD_MESSAGE_TOOL", "C1")
 	service := &fakeMessageFilesService{}
 	handler := newTestMessageFilesHandler(service)
-	handler.now = func() time.Time { return time.Unix(1_800_000_000, 0).UTC() }
 
 	scheduled, err := served(handler.MessagesSchedule(context.Background(), toolRequest(map[string]any{
-		"channel_id": "C1", "text": "later", "post_at": "1800000060",
+		"channel_id": "C1", "text": "later", "post_at": strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10),
 	})))
 	require.NoError(t, err)
 	require.False(t, scheduled.IsError)

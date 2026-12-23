@@ -82,6 +82,15 @@ func (a Availability) userNotFound(user string) error {
 	return notFound(fmt.Sprintf("user %q not found; pass the user ID (Uxxxxxxxxxx)%s", user, a.toolHint(capability.UsersSearch, " or look the name up with %s", "")))
 }
 
+// cacheMiss is a failed cache lookup of ref as the caller reports it:
+// notFound once the cache is warm, the retryable warming error before.
+func cacheMiss(ref string, err error, notFound func(string) error) error {
+	if errors.Is(err, provider.ErrNotCached) {
+		return notFound(ref)
+	}
+	return fmt.Errorf("resolve %q: %w", ref, err)
+}
+
 // BrowserSessionRequired is the error for a call that needs the browser
 // session (xoxc/xoxd) while it is missing or degraded. tool names the
 // refused tool when the caller knows it.
@@ -205,6 +214,10 @@ func TypeError(err error, mutationAttempted bool) error {
 	}
 	return err
 }
+
+// readError types the failure of a read a write tool makes before it changes
+// anything, so it stays safe to retry.
+func readError(err error) error { return TypeError(err, false) }
 
 func outcomeUnknown(err error) *ToolError {
 	return &ToolError{Code: codeOutcomeUnknown, Message: "Slack may have applied the change; read current Slack state before another attempt", Cause: err}

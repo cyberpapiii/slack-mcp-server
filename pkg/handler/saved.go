@@ -19,15 +19,15 @@ import (
 // and MsgID identify it, since Slack's item_id is the channel ID. Custom to-dos
 // and files have neither and carry ItemID instead.
 type SavedItemRow struct {
-	ChannelID   string `csv:"Channel" json:"channel_id"`
-	Ts          string `csv:"MsgID" json:"ts"`
-	DateCreated string `csv:"DateCreated" json:"date_created"`
-	DateDue     string `csv:"DateDue" json:"date_due,omitempty"`
-	State       string `csv:"State" json:"state"`
-	Type        string `csv:"Type" json:"type"`
-	TodoState   string `csv:"TodoState" json:"todo_state"`
-	ItemID      string `csv:"ItemID" json:"item_id,omitempty"`
-	Text        string `csv:"Text" json:"text,omitempty"`
+	ChannelID   string `csv:"Channel"`
+	Ts          string `csv:"MsgID"`
+	DateCreated string `csv:"DateCreated"`
+	DateDue     string `csv:"DateDue"`
+	State       string `csv:"State"`
+	Type        string `csv:"Type"`
+	TodoState   string `csv:"TodoState"`
+	ItemID      string `csv:"ItemID"`
+	Text        string `csv:"Text"`
 }
 
 func newSavedItemRow(item provider.SavedItem) SavedItemRow {
@@ -57,6 +57,15 @@ const (
 	// maxSavedPageSize is the largest page saved_list asks saved.list for.
 	maxSavedPageSize = 50
 )
+
+// SavedAPI is the Slack side of the saved_* tools.
+type SavedAPI interface {
+	SavedList(ctx context.Context, filter string, limit int, cursor string) (provider.SavedPage, error)
+	SavedUpdate(ctx context.Context, update provider.SavedUpdate) error
+	SavedAdd(ctx context.Context, add provider.SavedAdd) (provider.SavedItem, error)
+	SavedDelete(ctx context.Context, ref provider.SavedRef) error
+	SavedClearCompleted(ctx context.Context) error
+}
 
 type SavedHandler struct {
 	api      SavedAPI
@@ -89,16 +98,15 @@ func (h *SavedHandler) listSaved(ctx context.Context, filter string, limit int, 
 	var allItems []SavedItemRow
 	var allMessages []Message
 	nextCursor := ""
-	fetched := 0
 	seen := make(map[string]bool)
 	hydrated, skipped := 0, 0
 	// stopErr is set once the walk has to stop early. The rest of the page in
 	// hand is still listed, without messages, so nextCursor stays a valid
 	// resume point.
 	var stopErr error
-	partialReason := ""
+	var partial []string
 
-	for fetched < limit && stopErr == nil {
+	for len(allItems) < limit && stopErr == nil {
 		if cursor != "" {
 			if err := ctx.Err(); err != nil {
 				stopErr = err
@@ -107,12 +115,11 @@ func (h *SavedHandler) listSaved(ctx context.Context, filter string, limit int, 
 		}
 
 		if len(seen) == maxSavedPages {
-			partialReason = "saved page limit reached; continue with cursor"
-			stopErr = errors.New(partialReason)
+			partial = append(partial, "saved page limit reached; continue with cursor")
 			break
 		}
 		seen[cursor] = true
-		pageSize := min(limit-fetched, maxSavedPageSize)
+		pageSize := min(limit-len(allItems), maxSavedPageSize)
 		resp, err := h.api.SavedList(ctx, filter, pageSize, cursor)
 		if err != nil {
 			if len(allItems) > 0 && ctx.Err() != nil {
@@ -129,7 +136,6 @@ func (h *SavedHandler) listSaved(ctx context.Context, filter string, limit int, 
 
 		for _, item := range resp.Items {
 			allItems = append(allItems, newSavedItemRow(item))
-			fetched++
 
 			if !includeMessages || stopErr != nil || !item.IsMessage() {
 				continue
@@ -156,27 +162,32 @@ func (h *SavedHandler) listSaved(ctx context.Context, filter string, limit int, 
 		}
 		if seen[resp.NextCursor] {
 			nextCursor = ""
-			partialReason = "saved.list repeated a cursor; pagination stopped"
-			stopErr = errors.New(partialReason)
+			partial = append(partial, "saved.list repeated a cursor; pagination stopped")
 			break
 		}
 		cursor = resp.NextCursor
 	}
 
-	if stopErr != nil && len(allItems) == 0 {
-		return nil, stopErr
+	if len(allItems) == 0 {
+		if stopErr != nil {
+			return nil, stopErr
+		}
+		if len(partial) > 0 {
+			return nil, errors.New(partial[0])
+		}
 	}
-	if stopErr != nil && partialReason == "" {
+	if stopErr != nil {
 		h.logger.Warn(capability.SavedList+" stopped early; returning the items listed so far", zap.Int("items", len(allItems)), zap.Error(stopErr))
-		partialReason = capability.SavedList + " stopped before the walk finished"
+		partial = append(partial, capability.SavedList+" stopped before the walk finished")
 		if includeMessages {
-			partialReason += "; some rows have no message"
+			partial = append(partial, "some rows have no message")
 		}
 	}
 	if skipped > 0 {
-		partialReason = strings.TrimSpace(partialReason + fmt.Sprintf(" %d messages beyond the fetch limit; use conversations_get_message with Channel and MsgID", skipped))
+		partial = append(partial, fmt.Sprintf("%d messages beyond the fetch limit", skipped)+
+			h.messages.availability.toolHint(capability.ConversationsGetMessage, "; use %s with Channel and MsgID", ""))
 	}
-	meta := SlackResultMeta(nextCursor, partialReason != "", partialReason)
+	meta := SlackResultMeta(nextCursor, partial...)
 
 	if includeMessages && len(allMessages) > 0 {
 		opts := h.messages.render(mode, meta)
@@ -210,23 +221,6 @@ func (h *SavedHandler) savedItemMessages(ctx context.Context, item provider.Save
 		return placeholder(unavailablePlaceholder(err)), nil
 	}
 	return h.messages.rows(ctx, []slack.Message{msg}, channel, false, mode), nil
-}
-
-// unavailablePlaceholder is the row text for a saved message that could not
-// be fetched, named by the failure's error code.
-func unavailablePlaceholder(err error) string {
-	if provider.IsMessageNotFound(err) {
-		return "[message content unavailable: message_not_found]"
-	}
-	code := codeToolError
-	var typed *ToolError
-	if errors.As(TypeError(err, false), &typed) {
-		code = typed.Code
-	}
-	if code == codePermissionDenied || code == codeNotFound {
-		code = "channel access denied"
-	}
-	return "[message content unavailable: " + code + "]"
 }
 
 // parseSavedTarget names one existing item: a message by channel and
@@ -393,12 +387,10 @@ func (h *SavedHandler) Tools() []ToolDef {
 				mcp.DefaultString("saved"),
 			),
 			mcp.WithNumber("limit",
-				mcp.Description(fmt.Sprintf("Maximum number of items to return from this page (capped at 250). Up to 50 messages fetched. Default is %d.", defaultSavedLimit)),
+				mcp.Description(fmt.Sprintf("Maximum number of items to return from this page (capped at %d). Up to %d messages fetched. Default is %d.", maxSavedItems, maxSavedHydration, defaultSavedLimit)),
 				mcp.DefaultNumber(defaultSavedLimit),
 			),
-			mcp.WithString("cursor",
-				mcp.Description(descCursor),
-			),
+			cursorOption(),
 			mcp.WithBoolean("include_messages",
 				mcp.Description("If true (default), fetches the actual saved message content. If false, returns metadata only."),
 				mcp.DefaultBool(true),

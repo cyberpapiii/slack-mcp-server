@@ -70,11 +70,10 @@ type MessageFilesHandler struct {
 	approvals approvalGate
 	settings  Settings
 	logger    *zap.Logger
-	now       func() time.Time
 }
 
 func NewMessageFilesHandler(service MessageFilesService, identity func() provider.ProviderIdentity, settings Settings, logger *zap.Logger) *MessageFilesHandler {
-	return &MessageFilesHandler{service: service, approvals: newApprovalGate(identity), settings: settings, logger: logger, now: time.Now}
+	return &MessageFilesHandler{service: service, approvals: newApprovalGate(identity), settings: settings, logger: logger}
 }
 
 func (h *MessageFilesHandler) FilesUpload(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -123,7 +122,7 @@ func (h *MessageFilesHandler) MessagesSchedule(ctx context.Context, request mcp.
 		return nil, err
 	}
 	postAt, err := parsePostAt(request.GetString("post_at", ""))
-	now := h.now()
+	now := time.Now()
 	if err != nil || !postAt.After(now.Add(minScheduleLeadSeconds*time.Second)) || postAt.After(now.Add(maxScheduleLeadDays*24*time.Hour)) {
 		return nil, invalidArguments("post_at must be a Unix timestamp or RFC3339 time " + scheduleWindow)
 	}
@@ -183,7 +182,7 @@ func (h *MessageFilesHandler) MessagesDelete(ctx context.Context, request mcp.Ca
 	}
 	message, err := h.service.GetMessage(ctx, channelID, timestamp)
 	if err != nil {
-		return nil, TypeError(err, false)
+		return nil, readError(err)
 	}
 	target := MessageSnapshot{ChannelID: channelID, Timestamp: message.Timestamp, Text: message.Text, UserID: message.User}
 	arguments := struct {

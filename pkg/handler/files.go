@@ -14,10 +14,31 @@ import (
 	"sync"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
+	"github.com/korotovsky/slack-mcp-server/pkg/provider"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/slack-go/slack"
 	"go.uber.org/zap"
 )
+
+// FilesAPI is the Slack side of files_list, files_download and
+// attachment_get_data.
+type FilesAPI interface {
+	Directory() *provider.Directory
+	GetFilesContext(ctx context.Context, params slack.GetFilesParameters) ([]slack.File, *slack.Paging, error)
+	GetFileInfoContext(ctx context.Context, fileID string, count, page int) (*slack.File, []slack.Comment, *slack.Paging, error)
+	GetFileContext(ctx context.Context, downloadURL string, writer io.Writer) error
+}
+
+type FilesHandler struct {
+	api      FilesAPI
+	messages MessagePipeline
+	logger   *zap.Logger
+	settings Settings
+}
+
+func NewFilesHandler(api FilesAPI, messages MessagePipeline, logger *zap.Logger, settings Settings) *FilesHandler {
+	return &FilesHandler{api: api, messages: messages, logger: logger, settings: settings}
+}
 
 const maxFileSizeBytes = 5 << 20
 
@@ -29,18 +50,17 @@ type filesListParams struct {
 	page    int
 }
 
-func (ch *ConversationsHandler) FilesGetHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
+func (h *FilesHandler) FilesGetHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	fileID := request.GetString("file_id", "")
 	if fileID == "" {
 		return nil, invalidArguments("file_id is required")
 	}
 
-	fileInfo, err := ch.fileInfo(ctx, fileID, maxFileSizeBytes)
+	fileInfo, err := h.fileInfo(ctx, fileID, maxFileSizeBytes)
 	if err != nil {
 		return nil, err
 	}
-	content, err := ch.fileBytes(ctx, fileInfo, maxFileSizeBytes)
+	content, err := h.fileBytes(ctx, fileInfo, maxFileSizeBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -77,8 +97,8 @@ func (ch *ConversationsHandler) FilesGetHandler(ctx context.Context, request mcp
 	})), nil
 }
 
-// fileMetadataPayload is the 4-key shape emitted alongside native MCP image
-// content by attachment_get_data.
+// fileMetadataPayload accompanies the native image content of
+// attachment_get_data.
 type fileMetadataPayload struct {
 	FileID   string `json:"file_id"`
 	Filename string `json:"filename"`
@@ -86,8 +106,7 @@ type fileMetadataPayload struct {
 	Size     int    `json:"size"`
 }
 
-// fileResultPayload is the 6-key shape emitted for text and binary files by
-// attachment_get_data. Encoding is always present, including when it is "none".
+// fileResultPayload is attachment_get_data's result for text and binary files.
 type fileResultPayload struct {
 	FileID   string `json:"file_id"`
 	Filename string `json:"filename"`
@@ -97,14 +116,14 @@ type fileResultPayload struct {
 	Content  string `json:"content"`
 }
 
-func (ch *ConversationsHandler) parseParamsToolFilesList(ctx context.Context, request mcp.CallToolRequest) (*filesListParams, error) {
+func (h *FilesHandler) parseParamsToolFilesList(ctx context.Context, request mcp.CallToolRequest) (*filesListParams, error) {
 	page, err := decodePageCursor(request.GetString("cursor", ""))
 	if err != nil {
 		return nil, err
 	}
 	channel := request.GetString("channel_id", "")
 	if channel != "" {
-		if channel, err = ch.messages.channelID(ctx, channel); err != nil {
+		if channel, err = h.messages.channelID(ctx, channel); err != nil {
 			return nil, err
 		}
 	}
@@ -117,7 +136,6 @@ func (ch *ConversationsHandler) parseParamsToolFilesList(ctx context.Context, re
 	}, nil
 }
 
-// files_list limit bounds.
 const (
 	defaultFilesListLimit = 50
 	maxFilesListLimit     = 200
@@ -133,15 +151,14 @@ func nextFilesCursor(paging *slack.Paging) string {
 	return encodePageCursor(paging.Page + 1)
 }
 
-func (ch *ConversationsHandler) FilesListHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
-	params, err := ch.parseParamsToolFilesList(ctx, request)
+func (h *FilesHandler) FilesListHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	params, err := h.parseParamsToolFilesList(ctx, request)
 	if err != nil {
-		ch.logger.Debug("Failed to parse "+capability.FilesList+" params", zap.Error(err))
+		h.logger.Debug("Failed to parse "+capability.FilesList+" params", zap.Error(err))
 		return nil, err
 	}
 
-	files, paging, err := ch.api.GetFilesContext(ctx, slack.GetFilesParameters{
+	files, paging, err := h.api.GetFilesContext(ctx, slack.GetFilesParameters{
 		Channel: params.channel,
 		User:    params.user,
 		Types:   params.types,
@@ -149,13 +166,13 @@ func (ch *ConversationsHandler) FilesListHandler(ctx context.Context, request mc
 		Page:    params.page,
 	})
 	if err != nil {
-		ch.logger.Debug("Slack GetFilesContext failed", zap.Error(err))
+		h.logger.Debug("Slack GetFilesContext failed", zap.Error(err))
 		return nil, err
 	}
 
 	nextCursor := nextFilesCursor(paging)
 
-	resolver := ch.messages.newUserResolver(ctx)
+	resolver := h.messages.newUserResolver(ctx)
 	authors := make([]string, len(files))
 	for i, f := range files {
 		authors[i] = f.User
@@ -166,9 +183,9 @@ func (ch *ConversationsHandler) FilesListHandler(ctx context.Context, request mc
 		rows = append(rows, fileRowFromSlack(f, params.channel, resolver.label))
 	}
 
-	result, err := marshalFilesToCSV(rows, nextCursor, ch.api.Directory().ChannelLabel)
+	result, err := marshalFilesToCSV(rows, nextCursor, h.api.Directory().ChannelLabel)
 	if err != nil {
-		ch.logger.Error("Failed to marshal files to CSV", zap.Error(err))
+		h.logger.Error("Failed to marshal files to CSV", zap.Error(err))
 		return nil, err
 	}
 	return result, nil
@@ -232,7 +249,7 @@ func marshalFilesToCSV(rows []fileRow, nextCursor string, channelName func(strin
 	for _, r := range rows {
 		ids = append(ids, r.Channel)
 	}
-	return csvResult(channelsLegend(ids, channelName), SlackResultMeta(nextCursor, false, ""), &rows)
+	return csvResult(channelsLegend(ids, channelName), SlackResultMeta(nextCursor), &rows)
 }
 
 // attachmentRef describes a file well enough for a reader to decide whether
@@ -310,18 +327,7 @@ type FileDownloadData struct {
 // maxDownloadBytes caps a files_download write. It is far larger than
 // maxFileSizeBytes because those bytes never enter the caller's context, but a
 // cap still keeps a runaway download off the disk.
-const maxDownloadBytes = 100 * 1024 * 1024
-
-// downloadRoot is the directory files_download writes into, which
-// SettingsFromEnv checked is absolute. An empty value disables the tool:
-// writing to the local disk is opt-in, and the error names the variable so a
-// caller can tell the operator what to set.
-func downloadRoot(root string) (string, error) {
-	if root == "" {
-		return "", permissionDenied(capability.FilesDownload + " is disabled: set SLACK_MCP_DOWNLOAD_DIR to the directory the server may write files into")
-	}
-	return root, nil
-}
+const maxDownloadBytes = 100 << 20
 
 // downloadPath places a file inside root under a name derived from its ID and
 // its Slack filename. The caller never supplies any part of the path, so there
@@ -367,11 +373,10 @@ func lockDownload(ctx context.Context, dest string) (func(), error) {
 	}
 }
 
-func (ch *ConversationsHandler) FilesDownloadHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-
-	root, err := downloadRoot(ch.settings.DownloadDir)
-	if err != nil {
-		return nil, err
+func (h *FilesHandler) FilesDownloadHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	root := h.settings.DownloadDir
+	if root == "" {
+		return nil, permissionDenied(capability.FilesDownload + " is disabled: set SLACK_MCP_DOWNLOAD_DIR to the directory the server may write files into")
 	}
 
 	fileID := strings.TrimSpace(request.GetString("file_id", ""))
@@ -379,7 +384,7 @@ func (ch *ConversationsHandler) FilesDownloadHandler(ctx context.Context, reques
 		return nil, invalidArguments("file_id is required")
 	}
 
-	fileInfo, err := ch.fileInfo(ctx, fileID, maxDownloadBytes)
+	fileInfo, err := h.fileInfo(ctx, fileID, maxDownloadBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -417,7 +422,7 @@ func (ch *ConversationsHandler) FilesDownloadHandler(ctx context.Context, reques
 		return nil, err
 	}
 	defer os.Remove(tmp.Name())
-	n, writeErr := ch.streamFile(ctx, fileInfo, tmp, maxDownloadBytes)
+	n, writeErr := h.streamFile(ctx, fileInfo, tmp, maxDownloadBytes)
 	closeErr := tmp.Close()
 	if writeErr != nil {
 		return nil, writeErr
@@ -452,10 +457,10 @@ func downloadResult(f *slack.File, path, outcome string) *mcp.CallToolResult {
 }
 
 // fileInfo reads a file's metadata and refuses one larger than limit.
-func (ch *ConversationsHandler) fileInfo(ctx context.Context, fileID string, limit int) (*slack.File, error) {
-	fileInfo, _, _, err := ch.api.GetFileInfoContext(ctx, fileID, 0, 0)
+func (h *FilesHandler) fileInfo(ctx context.Context, fileID string, limit int) (*slack.File, error) {
+	fileInfo, _, _, err := h.api.GetFileInfoContext(ctx, fileID, 0, 0)
 	if err != nil {
-		ch.logger.Debug("Slack GetFileInfoContext failed", zap.Error(err))
+		h.logger.Debug("Slack GetFileInfoContext failed", zap.Error(err))
 		return nil, err
 	}
 	if fileInfo.Size > limit {
@@ -466,16 +471,16 @@ func (ch *ConversationsHandler) fileInfo(ctx context.Context, fileID string, lim
 
 // fileBytes downloads a file's content and stops reading once it passes
 // limit, in case the content is larger than the metadata said.
-func (ch *ConversationsHandler) fileBytes(ctx context.Context, f *slack.File, limit int) ([]byte, error) {
+func (h *FilesHandler) fileBytes(ctx context.Context, f *slack.File, limit int) ([]byte, error) {
 	var buf bytes.Buffer
-	_, err := ch.streamFile(ctx, f, &buf, limit)
+	_, err := h.streamFile(ctx, f, &buf, limit)
 	if err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
 }
 
-func (ch *ConversationsHandler) streamFile(ctx context.Context, f *slack.File, w io.Writer, limit int) (int, error) {
+func (h *FilesHandler) streamFile(ctx context.Context, f *slack.File, w io.Writer, limit int) (int, error) {
 	downloadURL := f.URLPrivateDownload
 	if downloadURL == "" {
 		downloadURL = f.URLPrivate
@@ -484,11 +489,11 @@ func (ch *ConversationsHandler) streamFile(ctx context.Context, f *slack.File, w
 		return 0, invalidArguments("file has no downloadable URL")
 	}
 	writer := &cappedWriter{w: w, remaining: limit}
-	if err := ch.api.GetFileContext(ctx, downloadURL, writer); err != nil {
+	if err := h.api.GetFileContext(ctx, downloadURL, writer); err != nil {
 		if errors.Is(err, errFileTooLarge) {
 			return 0, fileTooLarge(limit)
 		}
-		ch.logger.Debug("Slack GetFileContext failed", zap.Error(err))
+		h.logger.Debug("Slack GetFileContext failed", zap.Error(err))
 		return 0, err
 	}
 	return limit - writer.remaining, nil
@@ -513,4 +518,42 @@ func (c *cappedWriter) Write(p []byte) (int, error) {
 	}
 	c.remaining -= len(p)
 	return c.w.Write(p)
+}
+
+func (h *FilesHandler) Tools() []ToolDef {
+	return []ToolDef{
+		{Name: capability.AttachmentGetData, Run: h.FilesGetHandler, Options: []mcp.ToolOption{
+			mcp.WithDescription("Download an attachment's content by file ID. Images come back as viewable image content, so use this to read a screenshot rather than guessing at it from the message text. Text files come back as readable text; other types come back as base64. Maximum file size is " + megabytes(maxFileSizeBytes) + "."),
+			mcp.WithString("file_id",
+				mcp.Required(),
+				mcp.Description("Attachment ID in format Fxxxxxxxxxx. Message rows list them in the AttachmentIDs column as `FileID (name, kind, size)` when the Files column is non-zero; files_list reports them in its FileID column."),
+			),
+		}},
+		{Name: capability.FilesDownload, Run: h.FilesDownloadHandler, Options: []mcp.ToolOption{
+			mcp.WithOutputSchema[ToolResult[FileDownloadData]](),
+			mcp.WithDescription("Save a Slack file to a local directory on the machine running this server and return its path. Use this instead of attachment_get_data when the file is meant to be opened, processed with local tooling, or kept: the bytes go to disk rather than through the response, up to " + strconv.Itoa(maxDownloadBytes>>20) + " MiB. Requires SLACK_MCP_DOWNLOAD_DIR to be configured."),
+			mcp.WithString("file_id",
+				mcp.Required(),
+				mcp.Description("Attachment ID in format Fxxxxxxxxxx, from the AttachmentIDs column of a message row or the FileID column of files_list."),
+			),
+		}},
+		{Name: capability.FilesList, Run: h.FilesListHandler, Options: []mcp.ToolOption{
+			mcp.WithDescription("List files shared in a Slack channel or workspace. Returns CSV with FileID, Name, Filetype, Size, Created, User, Channel, MsgID. Pass a FileID from the results to attachment_get_data to download content. A #next_cursor line means more files exist."),
+			mcp.WithString("channel_id",
+				mcp.Description("Filter files by channel ID (format Cxxxxxxxxxx) or channel name (e.g. #general). If omitted, lists files across all channels."),
+			),
+			mcp.WithString("user_id",
+				mcp.Description("Filter files uploaded by a specific user ID (format Uxxxxxxxxxx)."),
+			),
+			mcp.WithString("types",
+				mcp.DefaultString("all"),
+				mcp.Description("Filter by file type. Comma-separated values: all, spaces, snippets, images, gdocs, zips, pdfs. Default is all."),
+			),
+			mcp.WithNumber("limit",
+				mcp.DefaultNumber(defaultFilesListLimit),
+				mcp.Description(fmt.Sprintf("Maximum number of files to return (1-%d). Default is %d.", maxFilesListLimit, defaultFilesListLimit)),
+			),
+			cursorOption(),
+		}},
+	}
 }

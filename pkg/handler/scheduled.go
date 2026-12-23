@@ -82,7 +82,7 @@ func (h *ScheduledHandler) List(ctx context.Context, request mcp.CallToolRequest
 			Text:        message.Text,
 		})
 	}
-	return csvResult("", SlackResultMeta(page.NextCursor, false, ""), &rows)
+	return csvResult("", SlackResultMeta(page.NextCursor), &rows)
 }
 
 func (h *ScheduledHandler) Cancel(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -176,7 +176,7 @@ func (h *ScheduledHandler) Tools() []ToolDef {
 		{Name: capability.ScheduledMessagesList, Run: h.List, Options: []mcp.ToolOption{
 			mcp.WithDescription("List pending scheduled Slack messages with stable IDs and UTC post times."),
 			mcp.WithString("channel_id", mcp.Description("Channel ID (Cxxxxxxxxxx) to filter by; omit for all channels. Names are not resolved.")),
-			mcp.WithString("cursor", mcp.Description(descCursor)),
+			cursorOption(),
 			mcp.WithString("oldest", mcp.Description("Unix seconds; only messages scheduled to post at or after this time.")),
 			mcp.WithString("latest", mcp.Description("Unix seconds; only messages scheduled to post at or before this time.")),
 			mcp.WithString("text_query", mcp.Description("Case-insensitive substring filter applied to message text after fetching the page.")),

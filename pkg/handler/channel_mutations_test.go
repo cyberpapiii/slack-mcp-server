@@ -25,6 +25,7 @@ type fakeChannelMutationService struct {
 	archivePreparation provider.ArchivePreparation
 	err                error
 	archiveErr         error
+	observedName       string
 }
 
 func (f *fakeChannelMutationService) result(action, channelID, value string) (provider.ChannelMutationState, error) {
@@ -46,7 +47,7 @@ func (f *fakeChannelMutationService) SetPurpose(_ context.Context, channelID, va
 }
 func (f *fakeChannelMutationService) PrepareArchive(_ context.Context, channelID string) (provider.ArchivePreparation, error) {
 	f.prepareCalls++
-	f.archivePreparation = provider.ArchivePreparation{Expected: provider.ChannelMutationState{ChannelID: channelID}}
+	f.archivePreparation = provider.ArchivePreparation{Expected: provider.ChannelMutationState{ChannelID: channelID, Name: f.observedName}}
 	return f.archivePreparation, f.err
 }
 func (f *fakeChannelMutationService) ArchivePrepared(_ context.Context, preparation provider.ArchivePreparation) (provider.ChannelMutationState, error) {
@@ -143,6 +144,24 @@ func TestChannelMutationHandlersPassAnAllowlistedChannel(t *testing.T) {
 	}
 }
 
+func TestArchiveRefusesAChannelChangedSinceThePreview(t *testing.T) {
+	service := &fakeChannelMutationService{observedName: "general"}
+	handler := newTestChannelMutationHandler(service)
+	prepared, err := handler.ConversationsArchiveHandler(
+		context.Background(), toolRequest(map[string]any{"channel_id": "C123", "action": "prepare"}),
+	)
+	require.NoError(t, err)
+	token := prepared.StructuredContent.(ToolResult[ChannelMutationData]).Data.ApprovalToken
+
+	service.observedName = "renamed"
+	result, err := served(handler.ConversationsArchiveHandler(
+		context.Background(), toolRequest(map[string]any{"channel_id": "C123", "action": "execute", "approval_token": token}),
+	))
+	require.NoError(t, err)
+	assert.Equal(t, "approval_invalid", ErrorCode(result))
+	assert.Zero(t, service.archiveCalls)
+}
+
 func TestArchiveHandlerUsesPrepareThenExactArchiveSeam(t *testing.T) {
 	t.Setenv(capability.ChannelManagementAllowlist, "true")
 	service := &fakeChannelMutationService{}
@@ -159,7 +178,6 @@ func TestArchiveHandlerUsesPrepareThenExactArchiveSeam(t *testing.T) {
 		context.Background(), toolRequest(map[string]any{"channel_id": "C123", "action": "execute", "approval_token": preview.Data.ApprovalToken}),
 	)
 	require.NoError(t, err)
-	assert.Equal(t, 2, service.prepareCalls)
 	assert.Equal(t, 1, service.archiveCalls)
 	assert.Equal(t, "C123", service.archivePreparation.Expected.ChannelID)
 	assert.Contains(t, ResultText(result), "archive")

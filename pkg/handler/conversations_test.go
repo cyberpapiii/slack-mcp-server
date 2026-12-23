@@ -231,12 +231,12 @@ func TestUnitLimitByExpression_Invalid(t *testing.T) {
 }
 
 func TestUnitSendStatus(t *testing.T) {
-	newHandler := func(sendEnabled bool) *ConversationsHandler {
+	newHandler := func(sendEnabled bool) *PostingHandler {
 		var served []string
 		if sendEnabled {
 			served = []string{capability.ConversationsAddMessage}
 		}
-		return NewConversationsHandler(nil, MessagePipeline{}, zap.NewNop(), envSettings(), servedTools(served...))
+		return NewPostingHandler(nil, MessagePipeline{}, zap.NewNop(), envSettings(), servedTools(served...))
 	}
 
 	t.Run("not available when add_message not enabled", func(t *testing.T) {
@@ -271,7 +271,7 @@ func TestUnitSendStatus(t *testing.T) {
 }
 
 func TestUnitDraftPreviewThread(t *testing.T) {
-	ch := NewConversationsHandler(nil, MessagePipeline{}, zap.NewNop(), Settings{}, Availability{})
+	ch := NewPostingHandler(nil, MessagePipeline{}, zap.NewNop(), Settings{}, Availability{})
 	for ts, want := range map[string]string{"": "(top-level message)", "1234567890.123456": "1234567890.123456"} {
 		result, err := ch.ConversationsDraftMessageHandler(context.Background(), toolRequest(map[string]any{"channel_id": "C1234567890", "thread_ts": ts, "text": "hi", "content_type": "text/plain"}))
 		require.NoError(t, err)
@@ -350,7 +350,7 @@ func TestUnitMarshalMessagesToCompactCSV(t *testing.T) {
 }
 
 func TestUnitMarshalMessagesToFullCSV(t *testing.T) {
-	result, err := marshalMessagesToCSV(compactCSVFixtureMessages(), renderOptions{mode: text.ModeFull})
+	result, err := marshalMessagesToCSV(compactCSVFixtureMessagesN(3), renderOptions{mode: text.ModeFull, workspaceURL: "https://loop.slack.com/"})
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
@@ -358,7 +358,7 @@ func TestUnitMarshalMessagesToFullCSV(t *testing.T) {
 
 	assert.Contains(t, body, "Permalink")
 	assert.Contains(t, body, "U03BMAR2R50")
-	assert.False(t, strings.Contains(body, "\n#"), "full mode output should not contain legend comment lines")
+	assert.True(t, strings.HasPrefix(body, "MsgID,UserID,"), "full mode carries the columns the legend stands in for, so it has no legend: %s", body)
 }
 
 func compactCSVFixtureMessagesN(n int) []Message {
@@ -412,7 +412,7 @@ func TestUnitCompactCSVChannelsLegendAndCursor(t *testing.T) {
 		mode:         text.ModeStandard,
 		workspaceURL: "https://loop.slack.com/",
 		channelName:  func(id string) string { return names[id] },
-		meta:         SlackResultMeta("cursor-2", false, ""),
+		meta:         SlackResultMeta("cursor-2"),
 	}
 	result, err := marshalMessagesToCSV(messages, opts)
 	require.NoError(t, err)
@@ -429,7 +429,7 @@ func TestUnitCompactCSVChannelsLegendAndCursor(t *testing.T) {
 
 func TestUnitFullCSVCarriesCursorLine(t *testing.T) {
 	messages := compactCSVFixtureMessagesN(1)
-	result, err := marshalMessagesToCSV(messages, renderOptions{mode: text.ModeFull, meta: SlackResultMeta("c9", false, "")})
+	result, err := marshalMessagesToCSV(messages, renderOptions{mode: text.ModeFull, meta: SlackResultMeta("c9")})
 	require.NoError(t, err)
 	body := csvResultBody(t, result)
 	assert.True(t, strings.HasPrefix(body, "#next_cursor: c9\n"), body)

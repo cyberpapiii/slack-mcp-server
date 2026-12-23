@@ -19,9 +19,11 @@ type fakeListsAPI struct {
 	getItemErr  error
 	deleteErr   error
 	deleteCalls int
+	createCalls int
 }
 
 func (f *fakeListsAPI) CreateList(_ context.Context, request provider.CreateListRequest) (string, provider.ListMetadata, error) {
+	f.createCalls++
 	return "F1", provider.ListMetadata{ID: "F1", Name: request.Name}, nil
 }
 func (f *fakeListsAPI) UpdateList(context.Context, provider.UpdateListRequest) error { return nil }
@@ -132,8 +134,12 @@ func TestUnitListsDeleteDoesNotRetryMutation(t *testing.T) {
 }
 
 func TestUnitListsHandlerRejectsInvalidArgumentsBeforeAPI(t *testing.T) {
-	handler := NewListsHandler(&fakeListsAPI{}, userIdentity)
-	result, err := served(handler.CreateList(context.Background(), toolRequest(map[string]any{"name": "", "schema": "bad"})))
-	require.NoError(t, err)
-	assert.True(t, result.IsError)
+	api := &fakeListsAPI{}
+	handler := NewListsHandler(api, userIdentity)
+	for _, args := range []map[string]any{{"name": ""}, {"name": "Tasks", "schema": "bad"}, {"name": "Tasks", "nmae": "x"}} {
+		result, err := served(handler.CreateList(context.Background(), toolRequest(args)))
+		require.NoError(t, err)
+		assert.Equal(t, "invalid_arguments", ErrorCode(result), "%v", args)
+	}
+	assert.Zero(t, api.createCalls)
 }

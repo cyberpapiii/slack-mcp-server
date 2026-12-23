@@ -22,18 +22,10 @@ type slackSource struct {
 	provider.SlackAPI
 }
 
-var (
-	_ handler.MessageSource    = slackSource{}
-	_ handler.ConversationsAPI = slackSource{}
-	_ handler.ChannelsAPI      = slackSource{}
-	_ handler.SavedAPI         = slackSource{}
-	_ handler.ActivityAPI      = slackSource{}
-)
-
 func buildHandlers(ws string, api *provider.ApiProvider, logger *zap.Logger, availability handler.Availability, settings handler.Settings) handlerSet {
 	source := slackSource{ApiProvider: api, WebClient: api.WebAPI(), SlackAPI: api.Slack()}
 	messages := handler.NewMessagePipeline(source, availability, logger)
-	conversations := handler.NewConversationsHandler(source, messages, logger, settings, availability)
+	users := handler.NewUsersHandler(source, logger)
 	channels := handler.NewChannelsHandler(source, logger)
 	var set handlerSet
 	set.resources = []server.ServerResource{
@@ -48,11 +40,18 @@ func buildHandlers(ws string, api *provider.ApiProvider, logger *zap.Logger, ava
 			"Directory of Slack users",
 			mcp.WithResourceDescription("CSV directory of Slack users."),
 			mcp.WithMIMEType("text/csv"),
-		), Handler: conversations.UsersResource},
+		), Handler: users.UsersResource},
 	}
 
 	for _, tools := range [][]handler.ToolDef{
-		conversations.Tools(),
+		handler.NewHistoryHandler(source, messages, logger, settings).Tools(),
+		handler.NewSearchHandler(source, messages, logger, settings, availability).Tools(),
+		handler.NewUnreadsHandler(source, messages, logger, settings).Tools(),
+		handler.NewPostingHandler(source, messages, logger, settings, availability).Tools(),
+		handler.NewReactionsHandler(source, messages, settings).Tools(),
+		handler.NewMembershipHandler(source, messages, logger, availability).Tools(),
+		handler.NewFilesHandler(source, messages, logger, settings).Tools(),
+		users.Tools(),
 		channels.Tools(),
 		handler.NewAuthStatusHandler(api, availability).Tools(),
 		handler.NewUsergroupsHandler(api.WebAPI(), api.Identity, logger).Tools(),

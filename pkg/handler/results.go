@@ -3,6 +3,8 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -62,21 +64,21 @@ type ToolResult[T any] struct {
 
 type AuthStatusResult = ToolResult[AuthStatusData]
 
-func SlackResultMeta(nextCursor string, partial bool, partialReason string) ResultMeta {
-	if !partial {
-		partialReason = ""
-	}
+// SlackResultMeta is the meta of one page of a Slack result. Any reason the
+// page may be incomplete marks it partial.
+func SlackResultMeta(nextCursor string, partialReasons ...string) ResultMeta {
+	reason := strings.Join(slices.DeleteFunc(slices.Clone(partialReasons), func(r string) bool { return r == "" }), "; ")
 	return ResultMeta{
 		Provenance:    Provenance{Source: "slack", Trust: TrustUntrusted},
 		NextCursor:    nextCursor,
-		Partial:       partial,
-		PartialReason: partialReason,
+		Partial:       reason != "",
+		PartialReason: reason,
 	}
 }
 
 // slackMeta is the meta of a complete, single-page Slack result.
 func slackMeta() ResultMeta {
-	return SlackResultMeta("", false, "")
+	return SlackResultMeta("")
 }
 
 func SystemResultMeta() ResultMeta {

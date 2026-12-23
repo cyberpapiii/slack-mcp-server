@@ -110,11 +110,11 @@ func TestApprovalToolsAdvertiseTheirToken(t *testing.T) {
 	srv := newDemoServer(t, capability.Names())
 	srv.RegisterCacheDependentTools()
 	tools := registeredTools(srv)
-	for _, name := range []string{capability.ChannelsArchive, capability.DraftsDelete, capability.ListsItemDelete, capability.MessagesDelete, capability.ScheduledMessageCancel} {
-		assert.Contains(t, tools[name].InputSchema.Properties, "approval_token", name)
-	}
-	for name, tool := range tools {
-		if _, gated := tool.InputSchema.Properties["approval_token"]; !gated {
+	for _, spec := range capability.Tools() {
+		name, tool := spec.Name, tools[spec.Name]
+		_, gated := tool.InputSchema.Properties["approval_token"]
+		assert.Equal(t, spec.Approval, gated, "%s: the Approval column and the schema disagree", name)
+		if !gated {
 			continue
 		}
 		assert.Contains(t, tool.InputSchema.Required, "action", name)

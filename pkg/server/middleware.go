@@ -3,13 +3,13 @@ package server
 import (
 	"context"
 	"errors"
-	"github.com/korotovsky/slack-mcp-server/pkg/telemetry"
 	"strings"
 	"time"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
 	"github.com/korotovsky/slack-mcp-server/pkg/handler"
 	"github.com/korotovsky/slack-mcp-server/pkg/server/auth"
+	"github.com/korotovsky/slack-mcp-server/pkg/telemetry"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	"go.uber.org/zap"
@@ -41,10 +41,10 @@ func buildErrorRecoveryMiddleware(logger *zap.Logger) server.ToolHandlerMiddlewa
 				// failures are safe to retry; a write's may not be.
 				meta, _ := capability.Lookup(req.Params.Name)
 				mutation := !meta.ReadOnly
-				// Only these handlers validate action before dispatch. An arbitrary
-				// action on another write must never make a retry look safe.
-				switch req.Params.Name {
-				case capability.ChannelsArchive, capability.ScheduledMessageCancel, capability.DraftsDelete, capability.MessagesDelete, capability.ListsItemDelete:
+				// An approval tool rejects any other action before it writes, and
+				// prepare only reads. An action argument on another write must
+				// never make a retry look safe.
+				if meta.Approval {
 					mutation = strings.TrimSpace(req.GetString("action", "")) != "prepare"
 				}
 				err = handler.TypeError(err, mutation)

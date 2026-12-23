@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"unicode/utf8"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/provider"
@@ -76,7 +77,7 @@ func TestCompactAndBudgetedResultKeepEveryKey(t *testing.T) {
 		if compact {
 			pipeline = MessagePipeline{}
 		} // compact search must never consult the directory
-		ch := NewConversationsHandler(f, pipeline, zap.NewNop(), Settings{}, Availability{})
+		ch := NewSearchHandler(f, pipeline, zap.NewNop(), Settings{}, Availability{})
 		r, err := ch.ConversationsSearchHandler(t.Context(), toolRequest(map[string]any{"search_query": "x", "max_bytes": 512, "compact": compact}))
 		require.NoError(t, err)
 		body := ResultText(r)
@@ -88,7 +89,7 @@ func TestCompactAndBudgetedResultKeepEveryKey(t *testing.T) {
 			require.Contains(t, body, fmt.Sprintf("C1234567890,1700000000.00000%d,1600000000.123456,U1234567890", i))
 		}
 	}
-	_, err := referenceCSV(make([]messageRef, 200), slackMeta(), 512)
+	_, err := referenceCSV(make([]messageRef, 200), renderOptions{meta: slackMeta()}, 512)
 	require.ErrorContains(t, err, "retry")
 }
 
@@ -102,7 +103,7 @@ func TestDeltaAndExactBatch(t *testing.T) {
 		require.Equal(t, c, p.Latest)
 		return &slack.GetConversationHistoryResponse{Messages: []slack.Message{{Msg: slack.Msg{Timestamp: a}}, m, {Msg: slack.Msg{Timestamp: c}}}}, nil
 	}
-	ch := NewConversationsHandler(f, f.pipeline(), zap.NewNop(), Settings{}, Availability{})
+	ch := NewHistoryHandler(f, f.pipeline(), zap.NewNop(), Settings{})
 	r, err := ch.ConversationsHistoryHandler(t.Context(), toolRequest(map[string]any{"channel_id": channel, "since_ts": a, "before_ts": c}))
 	require.NoError(t, err)
 	require.Contains(t, ResultText(r), b)
@@ -121,22 +122,29 @@ func TestDeltaAndExactBatch(t *testing.T) {
 	require.ErrorContains(t, err, "20")
 }
 
+// streamFake serves one file, checking that the bytes go to a temporary file
+// beside the destination. gate, when set, holds the transfer open.
 type streamFake struct {
 	fileFake
+	root   string
+	gate   chan struct{}
 	writes atomic.Int32
 }
 
 func (f *streamFake) GetFileContext(ctx context.Context, url string, w io.Writer) error {
 	f.writes.Add(1)
-	if _, ok := w.(*cappedWriter).w.(*os.File); !ok {
-		return fmt.Errorf("expected disk stream")
+	if partial, _ := filepath.Glob(filepath.Join(f.root, ".slack-download-*")); len(partial) != 1 {
+		return fmt.Errorf("expected one temporary file, found %v", partial)
+	}
+	if f.gate != nil {
+		<-f.gate
 	}
 	return f.fileFake.GetFileContext(ctx, url, w)
 }
 func TestDownloadStreamAtomicAndCoalesced(t *testing.T) {
 	root := t.TempDir()
-	f := &streamFake{fileFake: fileFake{file: &slack.File{ID: "F1", Name: "test", Size: 5, URLPrivate: "https://example.test"}, body: "short!"}}
-	ch := NewConversationsHandler(f, f.pipeline(), zap.NewNop(), Settings{DownloadDir: root}, Availability{})
+	f := &streamFake{root: root, fileFake: fileFake{file: &slack.File{ID: "F1", Name: "test", Size: 5, URLPrivate: "https://example.test"}, body: "short!"}}
+	ch := NewFilesHandler(f, f.pipeline(), zap.NewNop(), Settings{DownloadDir: root})
 	download := func() error {
 		_, err := ch.FilesDownloadHandler(t.Context(), toolRequest(map[string]any{"file_id": "F1"}))
 		return err
@@ -180,7 +188,7 @@ func (*deltaRepliesFake) GetConversationRepliesContext(_ context.Context, p *sla
 
 func TestDeltaRepliesWithCursor(t *testing.T) {
 	f := &deltaRepliesFake{}
-	ch := NewConversationsHandler(f, f.pipeline(), zap.NewNop(), Settings{}, Availability{})
+	ch := NewHistoryHandler(f, f.pipeline(), zap.NewNop(), Settings{})
 	args := map[string]any{"channel_id": "C1234567890", "thread_ts": "1600000000.000001", "cursor": "a", "since_ts": "1700000000.000001", "before_ts": "1700000000.000003"}
 	r, err := ch.ConversationsRepliesHandler(t.Context(), toolRequest(args))
 	require.NoError(t, err)
@@ -194,22 +202,38 @@ func TestDeltaRepliesWithCursor(t *testing.T) {
 	}
 }
 
-func TestDownloadCancelledWaiterAndSymlink(t *testing.T) {
+// A caller that gives up while another is downloading the same file neither
+// interrupts that transfer nor starts its own.
+func TestDownloadCancelledWaiterLeavesTheTransferAlone(t *testing.T) {
 	root := t.TempDir()
-	dest := filepath.Join(root, "F1-test")
-	release, err := lockDownload(t.Context(), dest)
-	require.NoError(t, err)
-	defer release()
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, err = lockDownload(ctx, dest)
-	require.ErrorIs(t, err, context.Canceled)
+	synctest.Test(t, func(t *testing.T) {
+		f := &streamFake{root: root, gate: make(chan struct{}), fileFake: fileFake{file: &slack.File{ID: "F1", Name: "test", Size: 5, URLPrivate: "https://example.test"}, body: "hello"}}
+		ch := NewFilesHandler(f, f.pipeline(), zap.NewNop(), Settings{DownloadDir: root})
+		request := toolRequest(map[string]any{"file_id": "F1"})
+		var first, second error
+		go func() { _, first = ch.FilesDownloadHandler(t.Context(), request) }()
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(t.Context())
+		go func() { _, second = ch.FilesDownloadHandler(ctx, request) }()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		require.ErrorIs(t, second, context.Canceled)
+		close(f.gate)
+		synctest.Wait()
+		require.NoError(t, first)
+		require.EqualValues(t, 1, f.writes.Load())
+	})
+}
+
+func TestDownloadRefusesToReplaceASymlink(t *testing.T) {
+	root := t.TempDir()
 	target := filepath.Join(root, "target")
 	require.NoError(t, os.WriteFile(target, []byte("other"), 0600))
 	require.NoError(t, os.Symlink(target, filepath.Join(root, "F2-test")))
-	f := &streamFake{fileFake: fileFake{file: &slack.File{ID: "F2", Name: "test", Size: 5, URLPrivate: "https://example.test"}, body: "hello"}}
-	ch := NewConversationsHandler(f, f.pipeline(), zap.NewNop(), Settings{DownloadDir: root}, Availability{})
-	_, err = ch.FilesDownloadHandler(t.Context(), toolRequest(map[string]any{"file_id": "F2"}))
+	f := &streamFake{root: root, fileFake: fileFake{file: &slack.File{ID: "F2", Name: "test", Size: 5, URLPrivate: "https://example.test"}, body: "hello"}}
+	ch := NewFilesHandler(f, f.pipeline(), zap.NewNop(), Settings{DownloadDir: root})
+	_, err := ch.FilesDownloadHandler(t.Context(), toolRequest(map[string]any{"file_id": "F2"}))
 	require.ErrorContains(t, err, "regular file")
 	require.Zero(t, f.writes.Load())
 }

@@ -25,3 +25,11 @@ const (
 	descApprovalToken     = "Token from the prepare call; required for execute."
 	toolDetailDescription = "'standard' (compact CSV) or 'full' (adds UserID and Permalink columns); omit for the server default, normally standard. Comment lines may precede the CSV header: `#channels:` (ID=name), `#users:` (UserID=name), `#link_template:`, `#attachments:` (rows carry files; fetch them with attachment_get_data), `#partial:`, `#next_cursor:`."
 )
+
+func channelOption() mcp.ToolOption {
+	return mcp.WithString("channel_id", mcp.Required(), mcp.Description(descChannelID))
+}
+
+func cursorOption() mcp.ToolOption {
+	return mcp.WithString("cursor", mcp.Description(descCursor))
+}

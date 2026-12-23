@@ -8,11 +8,22 @@ import (
 	"go.uber.org/zap"
 )
 
+// slackAPI is every Slack call the message, file and user tools make.
+type slackAPI interface {
+	HistoryAPI
+	PostingAPI
+	ReactionsAPI
+	MembershipAPI
+	SearchAPI
+	UnreadsAPI
+	FilesAPI
+}
+
 // fakeSlack is the Slack side of the handlers for tests: the message source,
 // the conversations surface and saved.list. A call a case did not set up
 // reaches a nil embedded interface and panics.
 type fakeSlack struct {
-	ConversationsAPI
+	slackAPI
 
 	// dir defaults to a warm, empty directory; coldDirectory() is one still
 	// warming.

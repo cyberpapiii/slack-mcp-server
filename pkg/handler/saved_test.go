@@ -43,7 +43,7 @@ func savedFixtureChannelName(id string) string {
 
 func TestUnitRenderSavedItems(t *testing.T) {
 	t.Run("rows carry the bare channel ID, names go in the legend, cursor in meta", func(t *testing.T) {
-		res, err := itemRows(savedFixtureItems(), savedFixtureChannelName, SlackResultMeta("next-page", false, ""))
+		res, err := itemRows(savedFixtureItems(), savedFixtureChannelName, SlackResultMeta("next-page"))
 		require.NoError(t, err)
 		assert.Nil(t, res.StructuredContent)
 
@@ -73,8 +73,8 @@ func TestUnitMessagesTrailerSection(t *testing.T) {
 		section  csvSection
 		header   string
 	}{
-		{"saved_items", SlackResultMeta("next-page", false, ""), "#next_cursor: next-page", csvSection{name: "saved_items", rows: &savedItems}, savedItemsHeader},
-		{"activity_items", SlackResultMeta("", true, "1 activity threads could not be fetched"), "#partial: 1 activity threads could not be fetched", csvSection{name: "activity_items", rows: &activityItems}, activityItemsHeader},
+		{"saved_items", SlackResultMeta("next-page"), "#next_cursor: next-page", csvSection{name: "saved_items", rows: &savedItems}, savedItemsHeader},
+		{"activity_items", SlackResultMeta("", "1 activity threads could not be fetched"), "#partial: 1 activity threads could not be fetched", csvSection{name: "activity_items", rows: &activityItems}, activityItemsHeader},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

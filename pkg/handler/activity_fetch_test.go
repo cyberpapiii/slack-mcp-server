@@ -14,13 +14,15 @@ import (
 )
 
 type fakeActivity struct {
-	feed    []provider.ActivityEntry
-	replies map[string][]slack.Message // by thread ts
-	mu      sync.Mutex
-	calls   map[string]int // limit by thread ts
+	feed      []provider.ActivityEntry
+	feedLimit int
+	replies   map[string][]slack.Message // by thread ts
+	mu        sync.Mutex
+	calls     map[string]int // limit by thread ts
 }
 
-func (f *fakeActivity) ActivityFeed(context.Context, int) ([]provider.ActivityEntry, error) {
+func (f *fakeActivity) ActivityFeed(_ context.Context, limit int) ([]provider.ActivityEntry, error) {
+	f.feedLimit = limit
 	return f.feed, nil
 }
 func (f *fakeActivity) ActivityMarkRead(context.Context, string, string, string) error {

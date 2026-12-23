@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
+	"github.com/korotovsky/slack-mcp-server/pkg/provider"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/slack-go/slack"
 	"go.uber.org/zap"
@@ -14,13 +15,13 @@ import (
 // message (the mention itself, or the first unread reply of a thread);
 // FeedTs, Key and Type are the activity_mark_read arguments.
 type ActivityItem struct {
-	Type        string `csv:"Type" json:"type"`
-	ChannelID   string `csv:"Channel" json:"channel_id"`
-	MinUnreadTs string `csv:"MsgID" json:"min_unread_ts,omitempty"`
-	ThreadTs    string `csv:"ThreadTs" json:"thread_ts,omitempty"`
-	UnreadCount int    `csv:"UnreadCount" json:"unread_count"`
-	FeedTs      string `csv:"FeedTs" json:"feed_ts"`
-	Key         string `csv:"Key" json:"key"`
+	Type        string `csv:"Type"`
+	ChannelID   string `csv:"Channel"`
+	MinUnreadTs string `csv:"MsgID"`
+	ThreadTs    string `csv:"ThreadTs"`
+	UnreadCount int    `csv:"UnreadCount"`
+	FeedTs      string `csv:"FeedTs"`
+	Key         string `csv:"Key"`
 }
 
 const (
@@ -30,7 +31,15 @@ const (
 
 	defaultActivityLimit             = 30
 	defaultActivityMessagesPerThread = 10
+	maxActivityMessagesPerThread     = 50
 )
+
+// ActivityAPI is the Slack side of the activity_* tools.
+type ActivityAPI interface {
+	ActivityFeed(ctx context.Context, limit int) ([]provider.ActivityEntry, error)
+	ActivityMarkRead(ctx context.Context, itemType, feedTs, key string) error
+	GetConversationRepliesContext(ctx context.Context, params *slack.GetConversationRepliesParameters) ([]slack.Message, bool, string, error)
+}
 
 type ActivityHandler struct {
 	api      ActivityAPI
@@ -48,8 +57,8 @@ func (item ActivityItem) channel() string { return item.ChannelID }
 func (h *ActivityHandler) ActivityUnreadsHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	includeMessages := request.GetBool("include_messages", true)
 	maxMsgsPerThread := positiveInt(request, "max_messages_per_thread", defaultActivityMessagesPerThread)
-	if maxMsgsPerThread > 50 {
-		return nil, invalidArguments("max_messages_per_thread must not exceed 50")
+	if maxMsgsPerThread > maxActivityMessagesPerThread {
+		return nil, invalidArguments(fmt.Sprintf("max_messages_per_thread must not exceed %d", maxActivityMessagesPerThread))
 	}
 	limit := pageLimit(request, defaultActivityLimit, activityFeedMaxLimit)
 
@@ -118,7 +127,7 @@ func (h *ActivityHandler) ActivityUnreadsHandler(ctx context.Context, request mc
 	}
 
 	truncated := make([]bool, len(threads))
-	replies, errs := fetchInOrder(ctx, len(threads), fanOutWorkers, func(ctx context.Context, i int) ([]slack.Message, error) {
+	replies, errs := fetchInOrder(ctx, len(threads), func(ctx context.Context, i int) ([]slack.Message, error) {
 		t := threads[i]
 		msgs, more, cursor, err := h.api.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{
 			ChannelID: t.ChannelID,
@@ -158,22 +167,20 @@ func (h *ActivityHandler) ActivityUnreadsHandler(ctx context.Context, request mc
 	}
 
 	allMessages := h.messages.rows(ctx, raw, "", false, mode)
-	partialReason := ""
+	var partial []string
 	switch {
 	case stoppedEarly:
-		partialReason = "activity message fetch stopped before all threads were attempted"
+		partial = append(partial, "activity message fetch stopped before all threads were attempted")
 	case failedThreads > 0:
-		partialReason = fmt.Sprintf("%d activity threads could not be fetched", failedThreads)
+		partial = append(partial, fmt.Sprintf("%d activity threads could not be fetched", failedThreads))
 	case len(allMessages) == 0 && len(items) > 0:
-		partialReason = "activity messages could not be fetched; summary rows only"
+		partial = append(partial, "activity messages could not be fetched; summary rows only")
 	}
 	if limited > 0 {
-		if partialReason != "" {
-			partialReason += "; "
-		}
-		partialReason += fmt.Sprintf("%d threads have additional replies; use conversations_replies", limited)
+		partial = append(partial, fmt.Sprintf("%d threads have additional replies", limited)+
+			h.messages.availability.toolHint(capability.ConversationsReplies, "; use %s", ""))
 	}
-	meta := SlackResultMeta("", partialReason != "", partialReason)
+	meta := SlackResultMeta("", partial...)
 
 	if len(allMessages) == 0 {
 		return itemRows(items, h.messages.channelLabel, meta)
@@ -216,7 +223,7 @@ func (h *ActivityHandler) Tools() []ToolDef {
 				mcp.DefaultBool(true),
 			),
 			mcp.WithNumber("max_messages_per_thread",
-				mcp.Description(fmt.Sprintf("Max messages (up to 50) to fetch per thread when include_messages is true. Default is %d.", defaultActivityMessagesPerThread)),
+				mcp.Description(fmt.Sprintf("Max messages (up to %d) to fetch per thread when include_messages is true. Default is %d.", maxActivityMessagesPerThread, defaultActivityMessagesPerThread)),
 				mcp.DefaultNumber(defaultActivityMessagesPerThread),
 			),
 			mcp.WithNumber("limit",

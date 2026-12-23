@@ -21,8 +21,6 @@ import (
 // unreads size parameters. mcp GetInt defaults only absent keys; clamp keeps
 // explicit -1/0 from becoming a panic-prone slice bound.
 func TestUnitParseParamsToolUnreadsClamps(t *testing.T) {
-	ch := &ConversationsHandler{logger: zap.NewNop()}
-
 	tests := []struct {
 		name                      string
 		args                      map[string]any
@@ -44,17 +42,12 @@ func TestUnitParseParamsToolUnreadsClamps(t *testing.T) {
 			req := mcp.CallToolRequest{}
 			req.Params.Arguments = tt.args
 
-			params, err := ch.parseParamsToolUnreads(req)
+			params, err := parseParamsToolUnreads(req)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantMaxChannels, params.maxChannels)
 			assert.Equal(t, tt.wantMaxMessagesPerChannel, params.maxMessagesPerChannel)
 		})
 	}
-}
-
-// newUnreadsTestHandler builds a handler with no apiProvider.
-func newUnreadsTestHandler() *ConversationsHandler {
-	return &ConversationsHandler{logger: zap.NewNop()}
 }
 
 func unreadIDs(channels []UnreadChannel) []string {
@@ -67,81 +60,41 @@ func unreadIDs(channels []UnreadChannel) []string {
 
 // Type rank, then UnreadCount desc, ChannelID asc; unknown last.
 func TestUnitSortChannelsByPriority(t *testing.T) {
-	ch := newUnreadsTestHandler()
+	channels := []UnreadChannel{
+		{ChannelID: "Y_empty", ChannelType: "", UnreadCount: 42},
+		{ChannelID: "C_internal_b", ChannelType: "internal", UnreadCount: 1},
+		{ChannelID: "D_dm_low", ChannelType: "dm", UnreadCount: 1},
+		{ChannelID: "X_weird", ChannelType: "weird", UnreadCount: 7},
+		{ChannelID: "C_internal_a", ChannelType: "internal", UnreadCount: 1},
+		{ChannelID: "C_partner", ChannelType: "partner", UnreadCount: 3},
+		{ChannelID: "G_mpim", ChannelType: "group_dm", UnreadCount: 0},
+		{ChannelID: "D_dm_high", ChannelType: "dm", UnreadCount: 9},
+		{ChannelID: "C_internal_busy", ChannelType: "internal", UnreadCount: 50},
+	}
+	sortChannelsByPriority(channels)
 
-	t.Run("reversed input sorts dm, group_dm, partner, internal", func(t *testing.T) {
-		channels := []UnreadChannel{
-			{ChannelID: "C_internal", ChannelType: "internal"},
-			{ChannelID: "C_partner", ChannelType: "partner"},
-			{ChannelID: "G_mpim", ChannelType: "group_dm"},
-			{ChannelID: "D_dm", ChannelType: "dm"},
-		}
-		ch.sortChannelsByPriority(channels)
-		assert.Equal(t, []string{"D_dm", "G_mpim", "C_partner", "C_internal"}, unreadIDs(channels))
-	})
-
-	t.Run("type outranks mention count: a silent DM beats a busy channel", func(t *testing.T) {
-		// The tiebreakers must not have become the primary key.
-		channels := []UnreadChannel{
-			{ChannelID: "C_busy", ChannelType: "internal", UnreadCount: 99, LastRead: "1800000000.000000"},
-			{ChannelID: "D_quiet", ChannelType: "dm", UnreadCount: 0, LastRead: "1000000000.000000"},
-		}
-		ch.sortChannelsByPriority(channels)
-		assert.Equal(t, []string{"D_quiet", "C_busy"}, unreadIDs(channels))
-	})
-
-	t.Run("unknown and empty channel types sort last", func(t *testing.T) {
-		channels := []UnreadChannel{
-			{ChannelID: "Y_empty", ChannelType: ""},
-			{ChannelID: "C_internal", ChannelType: "internal"},
-			{ChannelID: "X_unknown", ChannelType: "totally-made-up"},
-			{ChannelID: "C_partner", ChannelType: "partner"},
-		}
-		ch.sortChannelsByPriority(channels)
-
-		assert.Equal(t, []string{"C_partner", "C_internal", "X_unknown", "Y_empty"}, unreadIDs(channels),
-			"unknown ranks fall behind every known type; ChannelID breaks the tie between them")
-	})
-
-	t.Run("mixed input with all known types plus unknown and empty", func(t *testing.T) {
-		channels := []UnreadChannel{
-			{ChannelID: "Y_empty", ChannelType: "", UnreadCount: 42},
-			{ChannelID: "C_internal_b", ChannelType: "internal", UnreadCount: 1},
-			{ChannelID: "D_dm_low", ChannelType: "dm", UnreadCount: 1},
-			{ChannelID: "X_weird", ChannelType: "weird", UnreadCount: 7},
-			{ChannelID: "C_internal_a", ChannelType: "internal", UnreadCount: 1},
-			{ChannelID: "C_partner", ChannelType: "partner", UnreadCount: 3},
-			{ChannelID: "G_mpim", ChannelType: "group_dm", UnreadCount: 0},
-			{ChannelID: "D_dm_high", ChannelType: "dm", UnreadCount: 9},
-			{ChannelID: "C_internal_busy", ChannelType: "internal", UnreadCount: 50},
-		}
-		ch.sortChannelsByPriority(channels)
-
-		assert.Equal(t, []string{
-			// dm: higher UnreadCount first
-			"D_dm_high", "D_dm_low",
-			// group_dm
-			"G_mpim",
-			// partner
-			"C_partner",
-			// internal: UnreadCount desc, then ChannelID asc for the 1/1 tie
-			"C_internal_busy", "C_internal_a", "C_internal_b",
-			// unknown ranks last, UnreadCount desc among them
-			"Y_empty", "X_weird",
-		}, unreadIDs(channels))
-	})
+	assert.Equal(t, []string{
+		// dm: higher UnreadCount first
+		"D_dm_high", "D_dm_low",
+		// group_dm
+		"G_mpim",
+		// partner
+		"C_partner",
+		// internal: UnreadCount desc, then ChannelID asc for the 1/1 tie
+		"C_internal_busy", "C_internal_a", "C_internal_b",
+		// unknown ranks last, UnreadCount desc among them
+		"Y_empty", "X_weird",
+	}, unreadIDs(channels))
 }
 
 func TestUnitParseParamsToolUnreadsChannelTypes(t *testing.T) {
-	ch := &ConversationsHandler{logger: zap.NewNop()}
-
 	t.Run("accepted values parse", func(t *testing.T) {
 		for _, want := range []string{"all", "dm", "group_dm", "partner", "internal"} {
 			t.Run(want, func(t *testing.T) {
 				req := mcp.CallToolRequest{}
 				req.Params.Arguments = map[string]any{"channel_types": want}
 
-				params, err := ch.parseParamsToolUnreads(req)
+				params, err := parseParamsToolUnreads(req)
 				require.NoError(t, err)
 				assert.Equal(t, want, params.channelTypes)
 			})
@@ -152,7 +105,7 @@ func TestUnitParseParamsToolUnreadsChannelTypes(t *testing.T) {
 		req := mcp.CallToolRequest{}
 		req.Params.Arguments = map[string]any{}
 
-		params, err := ch.parseParamsToolUnreads(req)
+		params, err := parseParamsToolUnreads(req)
 		require.NoError(t, err)
 		assert.Equal(t, "all", params.channelTypes)
 	})
@@ -166,7 +119,7 @@ func TestUnitParseParamsToolUnreadsChannelTypes(t *testing.T) {
 				req := mcp.CallToolRequest{}
 				req.Params.Arguments = map[string]any{"channel_types": empty}
 
-				params, err := ch.parseParamsToolUnreads(req)
+				params, err := parseParamsToolUnreads(req)
 				require.NoError(t, err)
 				assert.Equal(t, "all", params.channelTypes)
 			})
@@ -179,7 +132,7 @@ func TestUnitParseParamsToolUnreadsChannelTypes(t *testing.T) {
 				req := mcp.CallToolRequest{}
 				req.Params.Arguments = map[string]any{"channel_types": bad}
 
-				params, err := ch.parseParamsToolUnreads(req)
+				params, err := parseParamsToolUnreads(req)
 				require.Error(t, err)
 				assert.Nil(t, params)
 				assert.Contains(t, err.Error(), fmt.Sprintf("%q", bad),
@@ -273,7 +226,6 @@ func defaultUnreadsParams() *unreadsParams {
 // resolution step: which snapshots survive filtering, what they get named, and
 // what UnreadCount they carry before any history backfill.
 func TestUnitCollectUnreadChannels(t *testing.T) {
-	ch := newUnreadsTestHandler()
 
 	users := &provider.UsersCache{Users: map[string]slack.User{
 		"U_ALICE": {ID: "U_ALICE", Name: "alice", RealName: "Alice A"},
@@ -304,7 +256,7 @@ func TestUnitCollectUnreadChannels(t *testing.T) {
 	}
 
 	t.Run("read channel excluded, mention count preserved, silent channel kept at zero", func(t *testing.T) {
-		got, _ := ch.collectUnreadChannels(defaultUnreadsParams(), counts(), dir)
+		got, _ := collectUnreadChannels(defaultUnreadsParams(), counts(), dir)
 
 		require.Len(t, got, 2)
 		assert.ElementsMatch(t, []string{"C_MENTION", "C_SILENT"}, unreadIDs(got),
@@ -330,7 +282,7 @@ func TestUnitCollectUnreadChannels(t *testing.T) {
 				{ID: "C_UNKNOWN", HasUnreads: true},
 			},
 		}
-		got, _ := ch.collectUnreadChannels(defaultUnreadsParams(), c, dir)
+		got, _ := collectUnreadChannels(defaultUnreadsParams(), c, dir)
 		require.Len(t, got, 3)
 
 		byID := map[string]UnreadChannel{}
@@ -358,7 +310,7 @@ func TestUnitCollectUnreadChannels(t *testing.T) {
 				{ID: "D_UNKNOWN", HasUnreads: true},
 			},
 		}
-		got, _ := ch.collectUnreadChannels(defaultUnreadsParams(), c, dir)
+		got, _ := collectUnreadChannels(defaultUnreadsParams(), c, dir)
 		require.Len(t, got, 6)
 
 		byID := map[string]UnreadChannel{}
@@ -382,7 +334,7 @@ func TestUnitCollectUnreadChannels(t *testing.T) {
 	t.Run("muted channels are dropped", func(t *testing.T) {
 		p := defaultUnreadsParams()
 		p.mutedChannels = map[string]bool{"C_MENTION": true}
-		got, _ := ch.collectUnreadChannels(p, counts(), dir)
+		got, _ := collectUnreadChannels(p, counts(), dir)
 		assert.Equal(t, []string{"C_SILENT"}, unreadIDs(got))
 	})
 
@@ -393,7 +345,7 @@ func TestUnitCollectUnreadChannels(t *testing.T) {
 		c.MPIMs = []provider.ConversationUnread{{ID: "G_MPIM", HasUnreads: true, MentionCount: 0}}
 		c.IMs = []provider.ConversationUnread{{ID: "D_ALICE", HasUnreads: true, MentionCount: 1}}
 
-		got, _ := ch.collectUnreadChannels(p, c, dir)
+		got, _ := collectUnreadChannels(p, c, dir)
 		assert.Equal(t, []string{"D_ALICE", "C_MENTION"}, unreadIDs(got),
 			"the zero-mention channel and the zero-mention MPIM are both dropped")
 	})
@@ -419,14 +371,14 @@ func TestUnitCollectUnreadChannels(t *testing.T) {
 			t.Run(tc.channelTypes, func(t *testing.T) {
 				p := defaultUnreadsParams()
 				p.channelTypes = tc.channelTypes
-				got, _ := ch.collectUnreadChannels(p, c, dir)
+				got, _ := collectUnreadChannels(p, c, dir)
 				assert.ElementsMatch(t, tc.wantIDs, unreadIDs(got))
 			})
 		}
 
 		t.Run("all", func(t *testing.T) {
 			p := defaultUnreadsParams()
-			got, _ := ch.collectUnreadChannels(p, c, dir)
+			got, _ := collectUnreadChannels(p, c, dir)
 			require.Len(t, got, 5)
 			assert.Equal(t, []string{"D_ALICE", "G_MPIM", "C_EXT", "C_MENTION", "C_SILENT"}, unreadIDs(got))
 		})
@@ -438,21 +390,23 @@ func TestUnitCollectUnreadChannels(t *testing.T) {
 		p := defaultUnreadsParams()
 		p.maxChannels = 2
 
-		got, dropped := ch.collectUnreadChannels(p, c, dir)
+		got, dropped := collectUnreadChannels(p, c, dir)
 		require.Len(t, got, 2)
 		assert.Equal(t, 1, dropped)
 		assert.Equal(t, "D_ALICE", got[0].ChannelID, "the DM survives truncation because sorting runs first")
 	})
 
 	t.Run("nothing unread yields a nil slice", func(t *testing.T) {
-		got, _ := ch.collectUnreadChannels(defaultUnreadsParams(), provider.UnreadCounts{}, dir)
+		got, _ := collectUnreadChannels(defaultUnreadsParams(), provider.UnreadCounts{}, dir)
 		assert.Nil(t, got)
 	})
 }
 
-// fakeHistoryFetcher is a historyFetcher that records every call and replays
-// canned results keyed by channel ID.
+// fakeHistoryFetcher records every history call and replays canned results
+// keyed by channel ID.
 type fakeHistoryFetcher struct {
+	UnreadsAPI
+
 	byChannel map[string]*slack.GetConversationHistoryResponse
 	errs      map[string]error
 	// delay holds every call open this long, to observe concurrency.
@@ -496,7 +450,6 @@ func historyWith(n int) *slack.GetConversationHistoryResponse {
 // including the call-count contract that keeps include_messages=true from
 // issuing a redundant conversations.history round per channel.
 func TestUnitBackfillUnreadCounts(t *testing.T) {
-	ch := newUnreadsTestHandler()
 	req := mcp.CallToolRequest{}
 
 	t.Run("include_messages=false backfills only zero-count channels", func(t *testing.T) {
@@ -509,7 +462,7 @@ func TestUnitBackfillUnreadCounts(t *testing.T) {
 			{ChannelID: "D_ALICE", UnreadCount: 2, LastRead: "1700000000.000000"},
 			{ChannelID: "C_SILENT", UnreadCount: 0, LastRead: "1700000100.000000"},
 		}
-		require.True(t, ch.backfillUnreadCounts(context.Background(), req, fake, channels))
+		require.True(t, (&UnreadsHandler{api: fake, logger: zap.NewNop()}).backfillUnreadCounts(context.Background(), req, channels))
 
 		require.Len(t, fake.calls, 1, "exactly one history call: the already-counted DM is skipped")
 		assert.Equal(t, slack.GetConversationHistoryParameters{
@@ -532,7 +485,7 @@ func TestUnitBackfillUnreadCounts(t *testing.T) {
 			{ChannelID: "C_BROKEN", UnreadCount: 0, LastRead: "1700000000.000000"},
 			{ChannelID: "C_OK", UnreadCount: 0, LastRead: "1700000000.000000"},
 		}
-		require.True(t, ch.backfillUnreadCounts(context.Background(), req, fake, channels))
+		require.True(t, (&UnreadsHandler{api: fake, logger: zap.NewNop()}).backfillUnreadCounts(context.Background(), req, channels))
 		require.Len(t, fake.calls, 2, "a failure on one channel does not abort the loop")
 		assert.Equal(t, 1, channels[0].UnreadCount, "the failed fetch reports a conservative 1")
 		assert.Equal(t, 2, channels[1].UnreadCount)
@@ -543,7 +496,7 @@ func TestUnitBackfillUnreadCounts(t *testing.T) {
 			byChannel: map[string]*slack.GetConversationHistoryResponse{"C_SILENT": historyWith(0)},
 		}
 		channels := []UnreadChannel{{ChannelID: "C_SILENT", UnreadCount: 0, LastRead: "1700000000.000000"}}
-		require.True(t, ch.backfillUnreadCounts(context.Background(), req, fake, channels))
+		require.True(t, (&UnreadsHandler{api: fake, logger: zap.NewNop()}).backfillUnreadCounts(context.Background(), req, channels))
 		require.Len(t, fake.calls, 1)
 		assert.Equal(t, 1, channels[0].UnreadCount)
 	})
@@ -554,7 +507,7 @@ func TestUnitBackfillUnreadCounts(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		assert.False(t, ch.backfillUnreadCounts(ctx, req, fake, channels))
+		assert.False(t, (&UnreadsHandler{api: fake, logger: zap.NewNop()}).backfillUnreadCounts(ctx, req, channels))
 		assert.Empty(t, fake.calls)
 		assert.Equal(t, 0, channels[0].UnreadCount)
 	})
@@ -565,7 +518,6 @@ func TestUnitBackfillUnreadCounts(t *testing.T) {
 // fanOutWorkers.
 func TestUnitBackfillUnreadCountsFetchesConcurrently(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		ch := newUnreadsTestHandler()
 		fake := &fakeHistoryFetcher{delay: 30 * time.Millisecond, byChannel: map[string]*slack.GetConversationHistoryResponse{}}
 		var channels []UnreadChannel
 		for i := range 8 {
@@ -573,7 +525,7 @@ func TestUnitBackfillUnreadCountsFetchesConcurrently(t *testing.T) {
 			fake.byChannel[id] = historyWith(i + 1)
 			channels = append(channels, UnreadChannel{ChannelID: id, LastRead: "1700000000.000000"})
 		}
-		require.True(t, ch.backfillUnreadCounts(context.Background(), mcp.CallToolRequest{}, fake, channels))
+		require.True(t, (&UnreadsHandler{api: fake, logger: zap.NewNop()}).backfillUnreadCounts(context.Background(), mcp.CallToolRequest{}, channels))
 
 		assert.Equal(t, fanOutWorkers, fake.peak, "reads overlap up to the worker bound")
 		for i, c := range channels {
@@ -585,7 +537,6 @@ func TestUnitBackfillUnreadCountsFetchesConcurrently(t *testing.T) {
 
 // Empty last_read never hits conversations.history / year-1 Oldest.
 func TestUnitUnreadsZeroLastReadNeverReachesSlack(t *testing.T) {
-	ch := newUnreadsTestHandler()
 
 	counts := provider.UnreadCounts{
 		Channels: []provider.ConversationUnread{
@@ -597,13 +548,13 @@ func TestUnitUnreadsZeroLastReadNeverReachesSlack(t *testing.T) {
 	p := defaultUnreadsParams()
 	p.includeMessages = false
 
-	channels, _ := ch.collectUnreadChannels(p, counts, provider.NewDirectory(nil, nil))
+	channels, _ := collectUnreadChannels(p, counts, provider.NewDirectory(nil, nil))
 	require.Len(t, channels, 2)
 
 	fake := &fakeHistoryFetcher{
 		byChannel: map[string]*slack.GetConversationHistoryResponse{"C_BOUNDED": historyWith(2)},
 	}
-	require.True(t, ch.backfillUnreadCounts(context.Background(), mcp.CallToolRequest{}, fake, channels))
+	require.True(t, (&UnreadsHandler{api: fake, logger: zap.NewNop()}).backfillUnreadCounts(context.Background(), mcp.CallToolRequest{}, channels))
 
 	require.Len(t, fake.calls, 1, "only the channel with a real last_read is queried")
 	assert.Equal(t, "C_BOUNDED", fake.calls[0].ChannelID)
@@ -617,35 +568,8 @@ func TestUnitUnreadsZeroLastReadNeverReachesSlack(t *testing.T) {
 	assert.Equal(t, 2, byID["C_BOUNDED"].UnreadCount)
 }
 
-// Conservative UnreadCount after history fetch (summary CSV path).
-func TestUnitUnreadCountFromHistory(t *testing.T) {
-	boom := errors.New("boom")
-
-	tests := []struct {
-		name     string
-		current  int
-		msgCount int
-		err      error
-		want     int
-	}{
-		{"fetch failed with no prior count reports 1", 0, 0, boom, 1},
-		{"fetch failed keeps a positive prior count", 5, 0, boom, 5},
-		{"row count replaces a zero", 0, 3, nil, 3},
-		{"row count replaces a positive prior count", 5, 3, nil, 3},
-		{"zero rows reports 1", 0, 0, nil, 1},
-		{"zero rows keeps a positive prior count", 5, 0, nil, 5},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, unreadCountFromHistory(tt.current, tt.msgCount, tt.err))
-		})
-	}
-}
-
 // One conversations.history call per unread channel either way: the summary
-// backfills its count, and include_messages fetches its messages (which set
-// the count) without a second, backfill call.
+// backfills its count, and include_messages fetches its messages.
 func TestUnitUnreadsReadsEachChannelHistoryOnce(t *testing.T) {
 	for _, includeMessages := range []bool{false, true} {
 		var calls []string
@@ -658,7 +582,7 @@ func TestUnitUnreadsReadsEachChannelHistoryOnce(t *testing.T) {
 				return historyWith(2), nil
 			},
 		}
-		ch := NewConversationsHandler(slackFake, slackFake.pipeline(), zap.NewNop(), Settings{}, Availability{})
+		ch := NewUnreadsHandler(slackFake, slackFake.pipeline(), zap.NewNop(), Settings{})
 		_, err := ch.ConversationsUnreadsHandler(context.Background(), toolRequest(map[string]any{"include_messages": includeMessages}))
 		require.NoError(t, err)
 		assert.Equal(t, []string{"C_SILENT"}, calls, "include_messages=%v", includeMessages)

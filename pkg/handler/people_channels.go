@@ -29,29 +29,27 @@ const (
 	maxCustomFieldAlt  = 256
 )
 
-// profileFields are the users_set_profile string fields and the most
-// characters Slack accepts in each.
+// profileFields are the users_set_profile string fields: the most characters
+// Slack accepts in each (%d in the description) and where the value goes.
 var profileFields = []struct {
-	name string
-	max  int
+	name        string
+	max         int
+	description string
+	dest        func(*provider.UserProfileUpdate) **string
 }{
-	{"first_name", 80}, {"last_name", 80}, {"real_name", 80}, {"display_name", 80},
-	{"pronouns", 100}, {"email", 320}, {"phone", 100}, {"skype", 100},
-	{"title", 100}, {"start_date", 10},
+	{"first_name", 80, "First name, up to %d characters; empty string clears it.", func(u *provider.UserProfileUpdate) **string { return &u.FirstName }},
+	{"last_name", 80, "Last name, up to %d characters; empty string clears it.", func(u *provider.UserProfileUpdate) **string { return &u.LastName }},
+	{"real_name", 80, "Full name, up to %d characters; empty string clears it.", func(u *provider.UserProfileUpdate) **string { return &u.RealName }},
+	{"display_name", 80, "Display name shown in Slack, up to %d characters; empty string clears it.", func(u *provider.UserProfileUpdate) **string { return &u.DisplayName }},
+	{"pronouns", 100, "Pronouns, up to %d characters; empty string clears them.", func(u *provider.UserProfileUpdate) **string { return &u.Pronouns }},
+	{"email", 320, "Email address, up to %d characters; empty string clears it.", func(u *provider.UserProfileUpdate) **string { return &u.Email }},
+	{"phone", 100, "Phone number, up to %d characters; empty string clears it.", func(u *provider.UserProfileUpdate) **string { return &u.Phone }},
+	{"skype", 100, "Skype handle, up to %d characters; empty string clears it.", func(u *provider.UserProfileUpdate) **string { return &u.Skype }},
+	{"title", 100, "Job title, up to %d characters; empty string clears it.", func(u *provider.UserProfileUpdate) **string { return &u.Title }},
+	{"start_date", 10, "Start date in YYYY-MM-DD format; empty string clears it.", func(u *provider.UserProfileUpdate) **string { return &u.StartDate }},
 }
 
-func profileFieldMax(name string) int {
-	for _, field := range profileFields {
-		if field.name == name {
-			return field.max
-		}
-	}
-	panic("no profile field " + name)
-}
-
-var (
-	emojiNamePattern = regexp.MustCompile(`^[a-zA-Z0-9_+\-]+$`)
-)
+var emojiNamePattern = regexp.MustCompile(`^[a-zA-Z0-9_+\-]+$`)
 
 type PeopleChannelsService interface {
 	GetProfile(context.Context, string, bool) (provider.UserProfile, error)
@@ -179,7 +177,7 @@ func (h *PeopleChannelsHandler) ListEmoji(ctx context.Context, request mcp.CallT
 	for i, e := range page.Emoji {
 		rows[i] = EmojiRow{Name: e.Name, URL: e.URL, Alias: e.AliasFor}
 	}
-	return csvResult("", SlackResultMeta(nextCursor, false, ""), &rows)
+	return csvResult("", SlackResultMeta(nextCursor), &rows)
 }
 
 // emojiOffset reads an emoji_list cursor: the encoded offset of the next
@@ -202,7 +200,7 @@ func emojiOffset(cursor string) (int, error) {
 func (h *PeopleChannelsHandler) CreateChannel(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	name := strings.TrimSpace(request.GetString("name", ""))
 	if !channelNamePattern.MatchString(name) {
-		return nil, invalidArguments("name must be 1-80 lowercase letters, numbers, hyphens, or underscores")
+		return nil, invalidArguments(errChannelNameRule)
 	}
 	teamID := strings.TrimSpace(request.GetString("team_id", ""))
 	if teamID == "" {
@@ -230,7 +228,7 @@ func (h *PeopleChannelsHandler) ListChannelMembers(ctx context.Context, request 
 	for i, id := range page.UserIDs {
 		rows[i] = ChannelMemberRow{UserID: id, Name: h.labels.UserLabel(id)}
 	}
-	return csvResult("", SlackResultMeta(page.NextCursor, false, ""), &rows)
+	return csvResult("", SlackResultMeta(page.NextCursor), &rows)
 }
 
 func (h *PeopleChannelsHandler) InviteChannelMembers(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -266,16 +264,17 @@ func (h *PeopleChannelsHandler) InviteChannelMembers(ctx context.Context, reques
 	return NewStructuredResult(data, slackMeta(), fallbackJSON(data)), nil
 }
 
+func profileOptions() []mcp.ToolOption {
+	options := make([]mcp.ToolOption, len(profileFields))
+	for i, field := range profileFields {
+		options[i] = mcp.WithString(field.name, mcp.Description(strings.Replace(field.description, "%d", strconv.Itoa(field.max), 1)))
+	}
+	return options
+}
+
 func parseProfileUpdate(request mcp.CallToolRequest) (provider.UserProfileUpdate, error) {
 	arguments := request.GetArguments()
 	update := provider.UserProfileUpdate{}
-	dests := map[string]**string{
-		"first_name": &update.FirstName, "last_name": &update.LastName,
-		"real_name": &update.RealName, "display_name": &update.DisplayName,
-		"pronouns": &update.Pronouns, "email": &update.Email,
-		"phone": &update.Phone, "skype": &update.Skype,
-		"title": &update.Title, "start_date": &update.StartDate,
-	}
 	for _, field := range profileFields {
 		value, present := arguments[field.name]
 		if !present {
@@ -288,8 +287,7 @@ func parseProfileUpdate(request mcp.CallToolRequest) (provider.UserProfileUpdate
 		if utf8.RuneCountInString(text) > field.max {
 			return provider.UserProfileUpdate{}, invalidArguments(fmt.Sprintf("%s must be at most %d characters", field.name, field.max))
 		}
-		copy := text
-		*dests[field.name] = &copy
+		*field.dest(&update) = &text
 	}
 	if update.Email != nil && *update.Email != "" {
 		address, err := mail.ParseAddress(*update.Email)
@@ -353,20 +351,10 @@ func (h *PeopleChannelsHandler) Tools() []ToolDef {
 			mcp.WithString("user_id", mcp.Description("User ID starting with U or W; defaults to the authenticated user.")),
 			mcp.WithBoolean("include_labels", mcp.Description("Include the display labels of custom profile fields; defaults to true.")),
 		}},
-		{Name: capability.UsersSetProfile, Run: h.SetUserProfile, Options: []mcp.ToolOption{
+		{Name: capability.UsersSetProfile, Run: h.SetUserProfile, Options: append([]mcp.ToolOption{
 			mcp.WithDescription("Update the authenticated user's Slack profile."),
-			mcp.WithString("first_name", mcp.Description(fmt.Sprintf("First name, up to %d characters; empty string clears it.", profileFieldMax("first_name")))),
-			mcp.WithString("last_name", mcp.Description(fmt.Sprintf("Last name, up to %d characters; empty string clears it.", profileFieldMax("last_name")))),
-			mcp.WithString("real_name", mcp.Description(fmt.Sprintf("Full name, up to %d characters; empty string clears it.", profileFieldMax("real_name")))),
-			mcp.WithString("display_name", mcp.Description(fmt.Sprintf("Display name shown in Slack, up to %d characters; empty string clears it.", profileFieldMax("display_name")))),
-			mcp.WithString("pronouns", mcp.Description(fmt.Sprintf("Pronouns, up to %d characters; empty string clears them.", profileFieldMax("pronouns")))),
-			mcp.WithString("email", mcp.Description(fmt.Sprintf("Email address, up to %d characters; empty string clears it.", profileFieldMax("email")))),
-			mcp.WithString("phone", mcp.Description(fmt.Sprintf("Phone number, up to %d characters; empty string clears it.", profileFieldMax("phone")))),
-			mcp.WithString("skype", mcp.Description(fmt.Sprintf("Skype handle, up to %d characters; empty string clears it.", profileFieldMax("skype")))),
-			mcp.WithString("title", mcp.Description(fmt.Sprintf("Job title, up to %d characters; empty string clears it.", profileFieldMax("title")))),
-			mcp.WithString("start_date", mcp.Description("Start date in YYYY-MM-DD format; empty string clears it.")),
 			mcp.WithObject("custom_fields", mcp.Description(fmt.Sprintf("Map of custom field ID (Xf...) to {value, alt} objects; at most %d fields.", maxCustomFields))),
-		}},
+		}, profileOptions()...)},
 		{Name: capability.UsersSetStatus, Run: h.SetUserStatus, Options: []mcp.ToolOption{
 			mcp.WithDescription("Set or clear the authenticated user's Slack status."),
 			mcp.WithString("status_text", mcp.Required(), mcp.Description(fmt.Sprintf("Status text, up to %d characters; empty string clears the status.", maxStatusTextRunes))),
@@ -376,19 +364,19 @@ func (h *PeopleChannelsHandler) Tools() []ToolDef {
 		{Name: capability.EmojiList, Run: h.ListEmoji, Options: []mcp.ToolOption{
 			mcp.WithDescription("List and search workspace custom emoji."),
 			mcp.WithString("query", mcp.Description("Case-insensitive substring to match against emoji names.")),
-			mcp.WithString("cursor", mcp.Description(descCursor)),
+			cursorOption(),
 			mcp.WithNumber("limit", mcp.Description(fmt.Sprintf("Maximum emoji per page, 1 to %d; defaults to %d.", maxEmojiPageSize, defaultPeoplePageSize))),
 		}},
 		{Name: capability.ChannelsCreate, Run: h.CreateChannel, Options: []mcp.ToolOption{
 			mcp.WithDescription("Create a public or private Slack channel."),
-			mcp.WithString("name", mcp.Required(), mcp.Description("Channel name, 1 to 80 lowercase letters, numbers, hyphens, or underscores.")),
+			mcp.WithString("name", mcp.Required(), mcp.Description("Channel name, "+descChannelNameRule)),
 			mcp.WithBoolean("is_private", mcp.Description("Create a private channel; defaults to false (public).")),
 			mcp.WithString("team_id", mcp.Description("Workspace (team) ID for Enterprise Grid orgs; defaults to the authenticated user's team.")),
 		}},
 		{Name: capability.ChannelsMembers, Run: h.ListChannelMembers, Options: []mcp.ToolOption{
 			mcp.WithDescription("List channel members. Returns CSV with UserID and Name (empty when the user is not in the cache)."),
 			mcp.WithString("channel_id", mcp.Required(), mcp.Description(descChannelIDRaw)),
-			mcp.WithString("cursor", mcp.Description(descCursor)),
+			cursorOption(),
 			mcp.WithNumber("limit", mcp.Description(fmt.Sprintf("Maximum members per page, 1 to %d; defaults to %d.", maxPeoplePageSize, defaultPeoplePageSize))),
 		}},
 		{Name: capability.ChannelsInvite, Run: h.InviteChannelMembers, Options: []mcp.ToolOption{

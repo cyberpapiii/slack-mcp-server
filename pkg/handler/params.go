@@ -129,12 +129,7 @@ func positiveInt(request mcp.CallToolRequest, name string, def int) int {
 	return def
 }
 
-// pageLimit reads the limit argument like positiveInt, clamped to max when
-// max is positive.
+// pageLimit reads the limit argument like positiveInt, clamped to max.
 func pageLimit(request mcp.CallToolRequest, def, max int) int {
-	limit := positiveInt(request, "limit", def)
-	if max > 0 && limit > max {
-		limit = max
-	}
-	return limit
+	return min(positiveInt(request, "limit", def), max)
 }

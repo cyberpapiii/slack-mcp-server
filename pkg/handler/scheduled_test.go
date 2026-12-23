@@ -95,11 +95,12 @@ func TestUnitScheduledCancelRejectsTokenForDifferentMessage(t *testing.T) {
 func TestUnitScheduledCancelReturnsRetryAfterAndOutcomeUnknown(t *testing.T) {
 	target := provider.ScheduledMessage{ScheduledMessageID: "Q1", ChannelID: "C1", Text: "hello", PostAt: time.Unix(1786305600, 0).UTC()}
 	for _, test := range []struct {
-		name string
-		err  error
-		code string
+		name       string
+		err        error
+		code       string
+		retryAfter int64
 	}{
-		{name: "rate limit", err: &slack.RateLimitedError{RetryAfter: 7 * time.Second}, code: "rate_limited"},
+		{name: "rate limit", err: &slack.RateLimitedError{RetryAfter: 7 * time.Second}, code: "rate_limited", retryAfter: 7},
 		{name: "timeout", err: context.DeadlineExceeded, code: "outcome_unknown"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -112,6 +113,7 @@ func TestUnitScheduledCancelReturnsRetryAfterAndOutcomeUnknown(t *testing.T) {
 			structured := result.StructuredContent.(ToolResult[struct{}])
 			require.NotNil(t, structured.Error)
 			assert.Equal(t, test.code, structured.Error.Code)
+			assert.Equal(t, test.retryAfter, structured.Error.RetryAfterSeconds)
 			assert.Equal(t, 1, service.cancelCalls)
 		})
 	}

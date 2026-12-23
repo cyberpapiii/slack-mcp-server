@@ -18,20 +18,20 @@ import (
 
 // Message is one message row, and the detail=full CSV shape.
 type Message struct {
-	MsgID         string `csv:"MsgID" json:"message_id"`
-	UserID        string `csv:"UserID" json:"user_id"`
-	UserName      string `csv:"UserName" json:"user_name"`
-	RealName      string `csv:"RealName" json:"real_name"`
-	Channel       string `csv:"Channel" json:"channel"`
-	ThreadTs      string `csv:"ThreadTs" json:"thread_ts,omitempty"`
-	Text          string `csv:"Text" json:"text"`
-	Time          string `csv:"Time" json:"time"`
-	Permalink     string `csv:"Permalink" json:"permalink,omitempty"`
-	Reactions     string `csv:"Reactions" json:"reactions,omitempty"`
-	BotName       string `csv:"BotName" json:"bot_name,omitempty"`
-	FileCount     int    `csv:"FileCount" json:"file_count,omitempty"`
-	AttachmentIDs string `csv:"AttachmentIDs" json:"attachment_ids,omitempty"`
-	HasMedia      bool   `csv:"HasMedia" json:"has_media,omitempty"`
+	MsgID         string `csv:"MsgID"`
+	UserID        string `csv:"UserID"`
+	UserName      string `csv:"UserName"`
+	RealName      string `csv:"RealName"`
+	Channel       string `csv:"Channel"`
+	ThreadTs      string `csv:"ThreadTs"`
+	Text          string `csv:"Text"`
+	Time          string `csv:"Time"`
+	Permalink     string `csv:"Permalink"`
+	Reactions     string `csv:"Reactions"`
+	BotName       string `csv:"BotName"`
+	FileCount     int    `csv:"FileCount"`
+	AttachmentIDs string `csv:"AttachmentIDs"`
+	HasMedia      bool   `csv:"HasMedia"`
 }
 
 // CompactMessage is the default agent-oriented CSV shape: readable columns plus the
@@ -47,6 +47,17 @@ type CompactMessage struct {
 	Reactions     string `csv:"Reactions,omitempty"`
 	AttachmentIDs string `csv:"AttachmentIDs,omitempty"`
 	Files         string `csv:"Files,omitempty"`
+}
+
+// MessageSource is what the message pipeline reads: one message by
+// timestamp, the users and channels caches, and the fetches that fill a miss.
+type MessageSource interface {
+	GetMessage(ctx context.Context, channelID, timestamp string) (slack.Message, error)
+	Directory() *provider.Directory
+	PatchUser(ctx context.Context, userID string) (*slack.User, error)
+	PatchUsers(ctx context.Context, userIDs []string) error
+	ForceRefreshChannels(ctx context.Context) error
+	WorkspaceURL() string
 }
 
 // MessagePipeline is the one path from Slack messages to CSV rows. Every tool
@@ -215,6 +226,33 @@ func (p MessagePipeline) message(ctx context.Context, channel, timestamp string)
 		return slack.Message{}, fmt.Errorf("failed to fetch message: %w", err)
 	}
 	return msg, nil
+}
+
+// unavailablePlaceholder is the row text for a message that could not be
+// fetched, named by the failure's error code.
+func unavailablePlaceholder(err error) string {
+	if provider.IsMessageNotFound(err) {
+		return "[message content unavailable: message_not_found]"
+	}
+	code := codeToolError
+	var typed *ToolError
+	if errors.As(TypeError(err, false), &typed) {
+		code = typed.Code
+	}
+	if code == codePermissionDenied || code == codeNotFound {
+		code = "channel access denied"
+	}
+	return "[message content unavailable: " + code + "]"
+}
+
+// requiredChannel resolves the channel_id argument, an ID or a "#name" or
+// "@user", to a conversation ID.
+func (p MessagePipeline) requiredChannel(ctx context.Context, request mcp.CallToolRequest) (string, error) {
+	ref := request.GetString("channel_id", "")
+	if ref == "" {
+		return "", invalidArguments("channel_id is required")
+	}
+	return p.channelID(ctx, ref)
 }
 
 // channelID resolves a channel reference to an ID. A "#name" or "@user" the
