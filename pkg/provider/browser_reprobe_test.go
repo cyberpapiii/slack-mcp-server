@@ -92,3 +92,19 @@ func TestUnitBrowserThatFailsToLoadRegistersADegradedSession(t *testing.T) {
 	assert.False(t, ap.BrowserFeaturesAvailable())
 	assert.Contains(t, ap.BrowserDegradedReason(), "item not found")
 }
+
+// The re-probe may swap in a working session while a call is out on the dead
+// one. That call's refusal says nothing about the new session.
+func TestUnitACallOvertakenByARecoveryLeavesTheNewSessionActive(t *testing.T) {
+	recovered := alwaysAnswer(`{"ok":true,"saved_items":[]}`)
+	var c *MCPSlackClient
+	c = newFakeSlack(func(slackCall) *http.Response {
+		c.useBrowserEdge(recovered.edge())
+		return respond(http.StatusOK, `{"ok":false,"error":"invalid_auth"}`)
+	}).client(ModeUserOAuthBrowser)
+
+	_, err := c.SavedList(t.Context(), "saved", 5, "")
+	require.NoError(t, err, "the call runs again on the recovered session")
+	assert.True(t, c.browserFeaturesAvailable())
+	assert.Len(t, recovered.recorded(), 1)
+}

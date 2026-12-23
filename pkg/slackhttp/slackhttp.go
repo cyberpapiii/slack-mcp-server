@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -53,6 +54,10 @@ type Request struct {
 	Header http.Header
 }
 
+// ErrUnreadableReply marks a 2xx reply whose body could not be read or parsed.
+// Slack handled the request, so a write may have been applied.
+var ErrUnreadableReply = errors.New("unreadable Slack reply")
+
 // Post sends req and returns the body of a 2xx response.
 func Post(ctx context.Context, client Doer, req Request) ([]byte, error) {
 	httpReq, err := newRequest(ctx, req)
@@ -73,10 +78,10 @@ func Post(ctx context.Context, client Doer, req Request) ([]byte, error) {
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrUnreadableReply, err)
 	}
 	if len(body) > maxResponseBytes {
-		return nil, fmt.Errorf("slack response exceeds %d bytes", maxResponseBytes)
+		return nil, fmt.Errorf("%w: it exceeds %d bytes", ErrUnreadableReply, maxResponseBytes)
 	}
 	return body, nil
 }
@@ -127,7 +132,7 @@ type envelope struct {
 func Decode(body []byte, v any) error {
 	var env envelope
 	if err := json.Unmarshal(body, &env); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrUnreadableReply, err)
 	}
 	if !env.Ok {
 		return slack.SlackErrorResponse{Err: env.Error, ResponseMetadata: env.ResponseMetadata, Needed: env.Needed, Provided: env.Provided}
@@ -135,7 +140,10 @@ func Decode(body []byte, v any) error {
 	if v == nil {
 		return nil
 	}
-	return json.Unmarshal(body, v)
+	if err := json.Unmarshal(body, v); err != nil {
+		return fmt.Errorf("%w: %w", ErrUnreadableReply, err)
+	}
+	return nil
 }
 
 func Call(ctx context.Context, client Doer, req Request, v any) error {

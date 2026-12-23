@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/korotovsky/slack-mcp-server/pkg/limiter"
 	"github.com/korotovsky/slack-mcp-server/pkg/oauthcred"
 	"github.com/korotovsky/slack-mcp-server/pkg/provider/edge"
 	"github.com/korotovsky/slack-mcp-server/pkg/slackcreds"
@@ -48,16 +49,19 @@ func notifyBrowserDegradation(reason string, logger *zap.Logger) {
 	}
 }
 
-// browserAuthErrorCodes are the Slack error codes that mean the xoxc/xoxd
-// session itself is dead, as opposed to a per-call failure. The edge client
-// reports them as slack.SlackErrorResponse.
-var browserAuthErrorCodes = map[string]bool{
+// deadLoginCodes are the Slack error codes that mean the login itself is dead,
+// as opposed to a per-call failure.
+var deadLoginCodes = map[string]bool{
 	"invalid_auth":     true,
 	"not_authed":       true,
 	"token_revoked":    true,
 	"token_expired":    true,
 	"account_inactive": true,
 }
+
+// DeadLogin reports whether a Slack error code means the token no longer works
+// and someone has to log in again.
+func DeadLogin(code string) bool { return deadLoginCodes[code] }
 
 func isBrowserSessionAuthError(err error) bool {
 	if err == nil {
@@ -69,25 +73,30 @@ func isBrowserSessionAuthError(err error) bool {
 	}
 	var slackErr slack.SlackErrorResponse
 	if errors.As(err, &slackErr) {
-		return browserAuthErrorCodes[slackErr.Err]
+		return DeadLogin(slackErr.Err)
 	}
 	return false
 }
 
 // browserCall runs one browser-session (edge) request on the live session. It
 // refuses when the session is degraded and degrades the session when Slack
-// reports dead auth.
+// reports dead auth. A call the re-probe overtook, refused on the replaced
+// session, changed nothing and runs again on the new one.
 func browserCall[T any](c *MCPSlackClient, feature string, fn func(*edge.Client) (T, error)) (T, error) {
 	var zero T
-	if err := c.ensureBrowserFeature(feature); err != nil {
-		return zero, err
+	for {
+		if err := c.ensureBrowserFeature(feature); err != nil {
+			return zero, err
+		}
+		session := c.edgeClient.Load()
+		v, err := fn(session)
+		if !isBrowserSessionAuthError(err) {
+			return v, err
+		}
+		if c.degradeBrowserClient(session, err) {
+			return zero, ErrBrowserSessionUnavailable
+		}
 	}
-	v, err := fn(c.edgeClient.Load())
-	if isBrowserSessionAuthError(err) {
-		c.degradeBrowserSession(err)
-		return zero, ErrBrowserSessionUnavailable
-	}
-	return v, err
 }
 
 // browserDo is browserCall for a request with no answer to return.
@@ -151,26 +160,38 @@ func (c *MCPSlackClient) initBrowserState() {
 }
 
 func (c *MCPSlackClient) degradeBrowserSession(reason error) {
+	c.degradeBrowserClient(c.edgeClient.Load(), reason)
+}
+
+// degradeBrowserClient degrades the browser session if session is still its
+// client, and reports whether it is.
+func (c *MCPSlackClient) degradeBrowserClient(session *edge.Client, reason error) bool {
 	if !c.mode.BrowserSession() {
-		return
-	}
-	if browserRuntimeState(c.browserState.Load()) == browserStateDegraded {
-		return
+		return true
 	}
 	reasonText := "browser-session Slack auth failed"
 	if reason != nil {
 		reasonText = reason.Error()
 	}
+	c.browserMu.Lock()
+	if c.edgeClient.Load() != session {
+		c.browserMu.Unlock()
+		return false
+	}
+	if browserRuntimeState(c.browserState.Load()) == browserStateDegraded {
+		c.browserMu.Unlock()
+		return true
+	}
 	// The reason is stored before the state, so a caller that sees the session
 	// degraded also sees why. Only the caller that degraded it notifies.
 	c.browserReason.Store(reasonText)
-	if browserRuntimeState(c.browserState.Swap(int32(browserStateDegraded))) == browserStateDegraded {
-		return
-	}
+	c.browserState.Store(int32(browserStateDegraded))
+	c.browserMu.Unlock()
 	c.logger.Warn("Browser-session Slack auth degraded", zap.String("reason", reasonText), zap.Bool("standard_oauth", c.mode.OAuth()))
 	if c.notifyDegraded != nil {
 		c.notifyDegraded(reasonText, c.logger)
 	}
+	return true
 }
 
 func (c *MCPSlackClient) ensureBrowserFeature(feature string) error {
@@ -202,6 +223,8 @@ func (c *MCPSlackClient) attachBrowser(ctx context.Context, browserAuth slackcre
 // session active. The client is stored before the state, so a caller that
 // sees the session active also sees the new client.
 func (c *MCPSlackClient) useBrowserEdge(browserEdge *edge.Client) {
+	c.browserMu.Lock()
+	defer c.browserMu.Unlock()
 	c.edgeClient.Store(browserEdge)
 	c.browserReason.Store("")
 	c.browserState.Store(int32(browserStateActive))
@@ -317,17 +340,25 @@ func (c *MCPSlackClient) GetStarredChannelIDs(ctx context.Context) ([]string, er
 // starredPageSize is the most items one stars.list page is asked for.
 const starredPageSize = 1000
 
+type starsPage struct {
+	items []slack.Item
+	next  string
+}
+
 // starredChannelIDs walks every page: stars.list mixes channels with starred
 // messages and files, so a page can hold few channels or none.
 func (c *MCPSlackClient) starredChannelIDs(ctx context.Context) ([]string, error) {
 	var channelIDs []string
 	params := slack.StarsParameters{Limit: starredPageSize}
 	for {
-		items, next, err := c.standardSlackClient().ListStarsContext(ctx, params)
+		page, err := limiter.Paced(ctx, c.pacing, "stars.list", nil, func() (starsPage, error) {
+			items, next, err := c.standardSlackClient().ListStarsContext(ctx, params)
+			return starsPage{items, next}, err
+		})
 		if err != nil {
 			return nil, err
 		}
-		for _, item := range items {
+		for _, item := range page.items {
 			switch item.Type {
 			case slack.TYPE_CHANNEL, slack.TYPE_IM, slack.TYPE_GROUP:
 				if item.Channel != "" {
@@ -335,10 +366,10 @@ func (c *MCPSlackClient) starredChannelIDs(ctx context.Context) ([]string, error
 				}
 			}
 		}
-		if next == "" || next == params.Cursor {
+		if page.next == "" || page.next == params.Cursor {
 			return channelIDs, nil
 		}
-		params.Cursor = next
+		params.Cursor = page.next
 	}
 }
 

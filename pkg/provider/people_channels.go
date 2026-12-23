@@ -294,7 +294,9 @@ func profileFromUpdate(userID string, update UserProfileUpdate) UserProfile {
 }
 
 func (c *WebClient) GetUserProfileContext(ctx context.Context, params *slack.GetUserProfileParameters) (*slack.UserProfile, error) {
-	return c.resolve().GetUserProfileContext(ctx, params)
+	return pacedRead(ctx, c, "users.profile.get", func(client *slack.Client) (*slack.UserProfile, error) {
+		return client.GetUserProfileContext(ctx, params)
+	})
 }
 
 func (c *WebClient) SetUserCustomStatusContext(ctx context.Context, text, emoji string, expiration int64) error {
@@ -302,7 +304,9 @@ func (c *WebClient) SetUserCustomStatusContext(ctx context.Context, text, emoji 
 }
 
 func (c *WebClient) GetEmojiContext(ctx context.Context) (map[string]string, error) {
-	return c.resolve().GetEmojiContext(ctx)
+	return pacedRead(ctx, c, "emoji.list", func(client *slack.Client) (map[string]string, error) {
+		return client.GetEmojiContext(ctx)
+	})
 }
 
 func (c *WebClient) CreateConversationContext(ctx context.Context, params slack.CreateConversationParams) (*slack.Channel, error) {
@@ -310,7 +314,11 @@ func (c *WebClient) CreateConversationContext(ctx context.Context, params slack.
 }
 
 func (c *WebClient) GetUsersInConversationContext(ctx context.Context, params *slack.GetUsersInConversationParameters) ([]string, string, error) {
-	return c.resolve().GetUsersInConversationContext(ctx, params)
+	p, err := pacedRead(ctx, c, "conversations.members", func(client *slack.Client) (page[string], error) {
+		items, next, err := client.GetUsersInConversationContext(ctx, params)
+		return page[string]{items, next}, err
+	})
+	return p.items, p.next, err
 }
 
 func (c *WebClient) InviteUsersToConversationContext(ctx context.Context, channelID string, users ...string) (*slack.Channel, error) {

@@ -170,9 +170,11 @@ func (c *WebClient) EditCanvasContext(ctx context.Context, params slack.EditCanv
 // GetCanvasContentContext calls canvases.getContent, which slack-go does not wrap
 // yet. Slack answers not_allowed_token_type to a browser-session token.
 func (c *WebClient) GetCanvasContentContext(ctx context.Context, canvasID, format string) (string, error) {
-	body, err := c.post(ctx, slackhttp.Request{
-		URL:  c.client.apiBase() + "canvases.getContent",
-		Form: url.Values{"canvas_id": {canvasID}, "content_type": {format}},
+	body, err := pacedRead(ctx, c, "canvases.getContent", func(*slack.Client) ([]byte, error) {
+		return c.post(ctx, slackhttp.Request{
+			URL:  c.client.apiBase() + "canvases.getContent",
+			Form: url.Values{"canvas_id": {canvasID}, "content_type": {format}},
+		})
 	})
 	if err != nil {
 		return "", err
@@ -191,5 +193,7 @@ func (c *WebClient) GetCanvasContentContext(ctx context.Context, canvasID, forma
 }
 
 func (c *WebClient) LookupCanvasSectionsContext(ctx context.Context, params slack.LookupCanvasSectionsParams) ([]slack.CanvasSection, error) {
-	return c.resolve().LookupCanvasSectionsContext(ctx, params)
+	return pacedRead(ctx, c, "canvases.sections.lookup", func(client *slack.Client) ([]slack.CanvasSection, error) {
+		return client.LookupCanvasSectionsContext(ctx, params)
+	})
 }

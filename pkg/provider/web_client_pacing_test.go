@@ -62,13 +62,43 @@ func TestUnitEveryReadHasAPacingRow(t *testing.T) {
 				_, _, _, err := web.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{ChannelID: "C1", Timestamp: "1.2"})
 				return err
 			},
-			"SearchContext":  func() error { _, err := web.SearchContext(ctx, "q", slack.SearchParameters{}); return err },
-			"SearchSemantic": func() error { _, err := web.SearchSemantic(ctx, SemanticSearchRequest{Query: "q"}); return err },
-			"users search":   func() error { _, err := ap.SearchUsers(ctx, "ann", 5); return err },
-			"activity":       func() error { _, err := api.ActivityFeed(ctx, 5); return err },
-			"mute state":     func() error { _, err := api.GetMutedChannels(ctx); return err },
-			"saved":          func() error { _, err := api.SavedList(ctx, "saved", 5, ""); return err },
-			"drafts":         func() error { _, err := ap.Drafts().ListDrafts(ctx, "", 5); return err },
+			"SearchContext":           func() error { _, err := web.SearchContext(ctx, "q", slack.SearchParameters{}); return err },
+			"SearchSemantic":          func() error { _, err := web.SearchSemantic(ctx, SemanticSearchRequest{Query: "q"}); return err },
+			"users search":            func() error { _, err := ap.SearchUsers(ctx, "ann", 5); return err },
+			"activity":                func() error { _, err := api.ActivityFeed(ctx, 5); return err },
+			"mute state":              func() error { _, err := api.GetMutedChannels(ctx); return err },
+			"saved":                   func() error { _, err := api.SavedList(ctx, "saved", 5, ""); return err },
+			"drafts":                  func() error { _, err := ap.Drafts().ListDrafts(ctx, "", 5); return err },
+			"stars":                   func() error { _, err := ap.client.starredChannelIDs(ctx); return err },
+			"users info":              func() error { _, err := api.GetUsersInfoContext(ctx, "U1"); return err },
+			"GetCanvasContentContext": func() error { _, err := web.GetCanvasContentContext(ctx, "F1", "markdown"); return err },
+			"LookupCanvasSectionsContext": func() error {
+				_, err := web.LookupCanvasSectionsContext(ctx, slack.LookupCanvasSectionsParams{CanvasID: "F1"})
+				return err
+			},
+			"ListScheduled": func() error { _, err := web.ListScheduled(ctx, ScheduledListRequest{}); return err },
+			"GetConversationInfoContext": func() error {
+				_, err := web.GetConversationInfoContext(ctx, &slack.GetConversationInfoInput{ChannelID: "C1"})
+				return err
+			},
+			"GetUsersInConversationContext": func() error {
+				_, _, err := web.GetUsersInConversationContext(ctx, &slack.GetUsersInConversationParameters{ChannelID: "C1"})
+				return err
+			},
+			"GetConversationsForUserContext": func() error {
+				_, _, err := web.GetConversationsForUserContext(ctx, &slack.GetConversationsForUserParameters{})
+				return err
+			},
+			"GetDNDInfoContext":          func() error { _, err := web.GetDNDInfoContext(ctx, nil); return err },
+			"GetEmojiContext":            func() error { _, err := web.GetEmojiContext(ctx); return err },
+			"GetFileInfoContext":         func() error { _, _, _, err := web.GetFileInfoContext(ctx, "F1", 0, 0); return err },
+			"GetFilesContext":            func() error { _, _, err := web.GetFilesContext(ctx, slack.GetFilesParameters{}); return err },
+			"GetUserGroupsContext":       func() error { _, err := web.GetUserGroupsContext(ctx); return err },
+			"GetUserGroupMembersContext": func() error { _, err := web.GetUserGroupMembersContext(ctx, "S1"); return err },
+			"GetUserProfileContext": func() error {
+				_, err := web.GetUserProfileContext(ctx, &slack.GetUserProfileParameters{UserID: "U1"})
+				return err
+			},
 		} {
 			assert.NoError(t, read(), name)
 		}
@@ -139,24 +169,28 @@ func TestUnitEnterpriseMergePacesEveryPage(t *testing.T) {
 // A WebClient read is paced only if its method says so, so a new method has to
 // be classified here. A read added to paced also belongs in the test above.
 func TestUnitEveryWebClientMethodIsPacedOrListed(t *testing.T) {
-	paced := []string{"GetConversationHistoryContext", "GetConversationRepliesContext", "SearchContext", "SearchSemantic"}
-	unpacedReads := []string{
+	paced := []string{
 		"GetCanvasContentContext",
+		"GetConversationHistoryContext",
 		"GetConversationInfoContext",
+		"GetConversationRepliesContext",
 		"GetConversationsForUserContext",
 		"GetDNDInfoContext",
 		"GetEmojiContext",
-		"GetFileContext",
 		"GetFileInfoContext",
 		"GetFilesContext",
-		"GetMessage",
 		"GetUserGroupMembersContext",
 		"GetUserGroupsContext",
 		"GetUserProfileContext",
 		"GetUsersInConversationContext",
 		"ListScheduled",
 		"LookupCanvasSectionsContext",
+		"SearchContext",
+		"SearchSemantic",
 	}
+	// GetMessage reads through conversations.replies; GetFileContext streams a
+	// file's bytes, which a retry would write twice.
+	unpacedReads := []string{"GetFileContext", "GetMessage"}
 	writes := []string{
 		"AddPinContext",
 		"AddReactionContext",

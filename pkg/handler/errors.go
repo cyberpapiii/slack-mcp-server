@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
 	"github.com/korotovsky/slack-mcp-server/pkg/provider"
+	"github.com/korotovsky/slack-mcp-server/pkg/slackhttp"
 	"github.com/slack-go/slack"
 )
 
@@ -110,8 +112,6 @@ func BrowserSessionRequired(tool, reason string) *ToolError {
 // slackErrorCodes maps Slack API error strings to this server's error codes.
 var slackErrorCodes = map[string]string{
 	"missing_scope":          codePermissionDenied,
-	"not_authed":             codePermissionDenied,
-	"invalid_auth":           codePermissionDenied,
 	"not_allowed_token_type": codePermissionDenied,
 	"restricted_action":      codePermissionDenied,
 	"not_allowed":            codePermissionDenied,
@@ -181,9 +181,6 @@ func TypeError(err error, mutationAttempted bool) error {
 	if errors.Is(err, provider.ErrUsersNotReady) || errors.Is(err, provider.ErrChannelsNotReady) {
 		return &ToolError{Code: codeCacheWarming, Message: err.Error() + "; pass an ID instead of a name, or retry shortly", Retryable: true, Cause: err}
 	}
-	if errors.Is(err, provider.ErrOutcomeUnknown) {
-		return outcomeUnknown(err)
-	}
 	var rateLimited *slack.RateLimitedError
 	if errors.As(err, &rateLimited) {
 		return &ToolError{Code: codeRateLimited, Message: err.Error(), Retryable: !mutationAttempted, RetryAfter: rateLimited.RetryAfter, Cause: err}
@@ -191,7 +188,7 @@ func TypeError(err error, mutationAttempted bool) error {
 	var networkError net.Error
 	isNetwork := errors.As(err, &networkError)
 	timedOut := errors.Is(err, context.DeadlineExceeded) || (isNetwork && networkError.Timeout())
-	if mutationAttempted && (timedOut || isNetwork || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+	if mutationAttempted && (timedOut || isNetwork || unreadableReply(err) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
 		return outcomeUnknown(err)
 	}
 	if isNetwork || timedOut {
@@ -201,6 +198,9 @@ func TypeError(err error, mutationAttempted bool) error {
 	if errors.As(err, &slackError) {
 		if mutationAttempted && slackServerFaults[slackError.Err] {
 			return outcomeUnknown(err)
+		}
+		if provider.DeadLogin(slackError.Err) {
+			return &ToolError{Code: codePermissionDenied, Message: err.Error() + ": Slack no longer accepts this server's login. " + capability.SlackAuthStatus + " shows which one; log in again, then restart the server", Cause: err}
 		}
 		if code, ok := slackErrorCodes[slackError.Err]; ok {
 			return &ToolError{Code: code, Message: err.Error(), Cause: err}
@@ -215,6 +215,14 @@ func TypeError(err error, mutationAttempted bool) error {
 		return &ToolError{Code: codeSlackError, Message: err.Error(), Retryable: status.Code >= 500, Cause: err}
 	}
 	return err
+}
+
+// unreadableReply reports whether Slack answered with something that could not
+// be read. slack-go returns the JSON decoder's own errors.
+func unreadableReply(err error) bool {
+	var syntax *json.SyntaxError
+	var mismatch *json.UnmarshalTypeError
+	return errors.Is(err, slackhttp.ErrUnreadableReply) || errors.As(err, &syntax) || errors.As(err, &mismatch)
 }
 
 // readError types the failure of a read a write handler makes before it changes

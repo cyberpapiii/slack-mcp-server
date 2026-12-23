@@ -266,3 +266,13 @@ func TestProvideHTTPClientRejectsConflictingAndBrokenEnv(t *testing.T) {
 		})
 	}
 }
+
+func TestProvideHTTPClientCustomTLSNeedsATruthyValue(t *testing.T) {
+	clearTransportEnv(t)
+	t.Setenv("SLACK_MCP_PROXY", "http://127.0.0.1:1")
+	for value, wantErr := range map[string]bool{"true": true, "yes": true, "false": false, "0": false} {
+		t.Setenv("SLACK_MCP_CUSTOM_TLS", value)
+		_, err := ProvideHTTPClient(nil, zap.NewNop())
+		assert.Equal(t, wantErr, err != nil, "SLACK_MCP_CUSTOM_TLS=%s beside a proxy", value)
+	}
+}

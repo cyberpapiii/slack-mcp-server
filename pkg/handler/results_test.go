@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/korotovsky/slack-mcp-server/pkg/slackhttp"
 	"os"
 	"testing"
 	"time"
@@ -137,7 +138,12 @@ func TestTypeErrorCodes(t *testing.T) {
 		{"5xx on a write", slack.StatusCodeError{Code: 502, Status: "502 Bad Gateway"}, true, "outcome_unknown", false},
 		{"5xx on a read", slack.StatusCodeError{Code: 502, Status: "502 Bad Gateway"}, false, "slack_error", true},
 		{"timeout on a write's first read", errors.Join(timeoutErr{}, provider.ErrNothingWritten), true, "network_error", true},
-		{"unknown write outcome", fmt.Errorf("decode: %w", provider.ErrOutcomeUnknown), true, "outcome_unknown", false},
+		{"unreadable reply to a hand-built write", fmt.Errorf("decode: %w", slackhttp.Decode([]byte(`{"ok":tru`), nil)), true, "outcome_unknown", false},
+		{"unreadable reply to a slack-go write", json.Unmarshal([]byte(`<html>`), &struct{}{}), true, "outcome_unknown", false},
+		{"unreadable reply to a write's first read", errors.Join(slackhttp.ErrUnreadableReply, provider.ErrNothingWritten, slack.StatusCodeError{Code: 502}), true, "slack_error", true},
+		{"revoked login", slack.SlackErrorResponse{Err: "token_revoked"}, true, "permission_denied", false},
+		{"expired login", slack.SlackErrorResponse{Err: "token_expired"}, false, "permission_denied", false},
+		{"deactivated account", slack.SlackErrorResponse{Err: "account_inactive"}, false, "permission_denied", false},
 		{"general channel", provider.ErrChannelMutationGeneral, true, "permission_denied", false},
 		{"shared channel", provider.ErrChannelMutationShared, true, "permission_denied", false},
 		{"archive conflict", provider.ErrChannelArchiveConflict, true, "conflict", false},

@@ -61,6 +61,8 @@ type MCPSlackClient struct {
 	keyword  readGroup[keywordQuery, *slack.SearchMessages]
 	semantic readGroup[string, SemanticSearchPage]
 
+	// browserMu keeps edgeClient and browserState changing together.
+	browserMu     sync.Mutex
 	browserState  atomic.Int32
 	browserReason atomic.Value
 	// notifyDegraded tells the person at the machine the browser session went
@@ -161,5 +163,7 @@ func (c *MCPSlackClient) GetUsersContext(ctx context.Context, options ...slack.G
 }
 
 func (c *MCPSlackClient) GetUsersInfoContext(ctx context.Context, users ...string) (*[]slack.User, error) {
-	return c.standardSlackClient().GetUsersInfoContext(ctx, users...)
+	return limiter.Paced(ctx, c.pacing, "users.info", nil, func() (*[]slack.User, error) {
+		return c.standardSlackClient().GetUsersInfoContext(ctx, users...)
+	})
 }

@@ -29,18 +29,21 @@ type ScheduledPage struct {
 }
 
 func (c *WebClient) ListScheduled(ctx context.Context, request ScheduledListRequest) (ScheduledPage, error) {
-	messages, cursor, err := c.resolve().GetScheduledMessagesContext(ctx, &slack.GetScheduledMessagesParameters{
-		Channel: request.ChannelID,
-		Cursor:  request.Cursor,
-		Limit:   request.Limit,
-		Oldest:  request.Oldest,
-		Latest:  request.Latest,
+	pending, err := pacedRead(ctx, c, "chat.scheduledMessages.list", func(client *slack.Client) (page[slack.ScheduledMessage], error) {
+		messages, next, err := client.GetScheduledMessagesContext(ctx, &slack.GetScheduledMessagesParameters{
+			Channel: request.ChannelID,
+			Cursor:  request.Cursor,
+			Limit:   request.Limit,
+			Oldest:  request.Oldest,
+			Latest:  request.Latest,
+		})
+		return page[slack.ScheduledMessage]{messages, next}, err
 	})
 	if err != nil {
 		return ScheduledPage{}, err
 	}
-	result := ScheduledPage{Messages: make([]ScheduledMessage, len(messages)), NextCursor: cursor}
-	for i, message := range messages {
+	result := ScheduledPage{Messages: make([]ScheduledMessage, len(pending.items)), NextCursor: pending.next}
+	for i, message := range pending.items {
 		result.Messages[i] = ScheduledMessage{
 			ScheduledMessageID: message.ID,
 			ChannelID:          message.Channel,

@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 
+	"github.com/korotovsky/slack-mcp-server/pkg/limiter"
 	"github.com/korotovsky/slack-mcp-server/pkg/slackhttp"
 	"github.com/slack-go/slack"
 )
@@ -50,6 +51,18 @@ func (c *WebClient) GetConversationHistoryContext(ctx context.Context, params *s
 	})
 }
 
+// pacedRead runs a read that is retried after a rate limit but not shared
+// between callers. Each attempt uses the client current at that moment.
+func pacedRead[T any](ctx context.Context, c *WebClient, method string, call func(*slack.Client) (T, error)) (T, error) {
+	return limiter.Paced(ctx, c.client.pacing, method, nil, func() (T, error) { return call(c.resolve()) })
+}
+
+// page is one page of a listing and the cursor of the next.
+type page[T any] struct {
+	items []T
+	next  string
+}
+
 type repliesPage struct {
 	Messages []slack.Message
 	HasMore  bool
@@ -66,11 +79,17 @@ func (c *WebClient) GetConversationRepliesContext(ctx context.Context, params *s
 }
 
 func (c *WebClient) GetConversationInfoContext(ctx context.Context, input *slack.GetConversationInfoInput) (*slack.Channel, error) {
-	return c.resolve().GetConversationInfoContext(ctx, input)
+	return pacedRead(ctx, c, "conversations.info", func(client *slack.Client) (*slack.Channel, error) {
+		return client.GetConversationInfoContext(ctx, input)
+	})
 }
 
 func (c *WebClient) GetConversationsForUserContext(ctx context.Context, params *slack.GetConversationsForUserParameters) ([]slack.Channel, string, error) {
-	return c.resolve().GetConversationsForUserContext(ctx, params)
+	p, err := pacedRead(ctx, c, "users.conversations", func(client *slack.Client) (page[slack.Channel], error) {
+		items, next, err := client.GetConversationsForUserContext(ctx, params)
+		return page[slack.Channel]{items, next}, err
+	})
+	return p.items, p.next, err
 }
 
 func (c *WebClient) MarkConversationContext(ctx context.Context, channel, ts string) error {
@@ -145,11 +164,28 @@ func (c *WebClient) SearchContext(ctx context.Context, query string, params slac
 }
 
 func (c *WebClient) GetFilesContext(ctx context.Context, params slack.GetFilesParameters) ([]slack.File, *slack.Paging, error) {
-	return c.resolve().GetFilesContext(ctx, params)
+	type filesPage struct {
+		files  []slack.File
+		paging *slack.Paging
+	}
+	p, err := pacedRead(ctx, c, "files.list", func(client *slack.Client) (filesPage, error) {
+		files, paging, err := client.GetFilesContext(ctx, params)
+		return filesPage{files, paging}, err
+	})
+	return p.files, p.paging, err
 }
 
 func (c *WebClient) GetFileInfoContext(ctx context.Context, fileID string, count, page int) (*slack.File, []slack.Comment, *slack.Paging, error) {
-	return c.resolve().GetFileInfoContext(ctx, fileID, count, page)
+	type fileInfo struct {
+		file     *slack.File
+		comments []slack.Comment
+		paging   *slack.Paging
+	}
+	info, err := pacedRead(ctx, c, "files.info", func(client *slack.Client) (fileInfo, error) {
+		file, comments, paging, err := client.GetFileInfoContext(ctx, fileID, count, page)
+		return fileInfo{file, comments, paging}, err
+	})
+	return info.file, info.comments, info.paging, err
 }
 
 func (c *WebClient) GetFileContext(ctx context.Context, downloadURL string, writer io.Writer) error {
@@ -173,11 +209,15 @@ func (c *WebClient) UploadExternalBytes(ctx context.Context, uploadURL, filename
 }
 
 func (c *WebClient) GetUserGroupsContext(ctx context.Context, options ...slack.GetUserGroupsOption) ([]slack.UserGroup, error) {
-	return c.resolve().GetUserGroupsContext(ctx, options...)
+	return pacedRead(ctx, c, "usergroups.list", func(client *slack.Client) ([]slack.UserGroup, error) {
+		return client.GetUserGroupsContext(ctx, options...)
+	})
 }
 
 func (c *WebClient) GetUserGroupMembersContext(ctx context.Context, usergroupID string, options ...slack.GetUserGroupMembersOption) ([]string, error) {
-	return c.resolve().GetUserGroupMembersContext(ctx, usergroupID, options...)
+	return pacedRead(ctx, c, "usergroups.users.list", func(client *slack.Client) ([]string, error) {
+		return client.GetUserGroupMembersContext(ctx, usergroupID, options...)
+	})
 }
 
 func (c *WebClient) CreateUserGroupContext(ctx context.Context, group slack.UserGroup, options ...slack.CreateUserGroupOption) (slack.UserGroup, error) {

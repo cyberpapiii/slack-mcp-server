@@ -254,7 +254,8 @@ func detectBrowserFromUserAgent(userAgent string) utls.ClientHelloID {
 // ProvideHTTPClient builds the HTTP client every Slack call shares. Build it
 // once per credential set: each call owns a fresh connection pool.
 func ProvideHTTPClient(cookies []*http.Cookie, logger *zap.Logger) (*http.Client, error) {
-	if os.Getenv("SLACK_MCP_PROXY") != "" && os.Getenv("SLACK_MCP_CUSTOM_TLS") != "" {
+	customTLS := envutil.IsTruthy(os.Getenv("SLACK_MCP_CUSTOM_TLS"))
+	if os.Getenv("SLACK_MCP_PROXY") != "" && customTLS {
 		return nil, errors.New("SLACK_MCP_PROXY and SLACK_MCP_CUSTOM_TLS cannot be used together: custom TLS fingerprinting has no effect when using a proxy, as the target server sees the proxy's TLS handshake")
 	}
 
@@ -301,7 +302,7 @@ func ProvideHTTPClient(cookies []*http.Cookie, logger *zap.Logger) (*http.Client
 
 	var transport http.RoundTripper
 
-	if useCustomTLS := os.Getenv("SLACK_MCP_CUSTOM_TLS"); useCustomTLS != "" {
+	if customTLS {
 		logger.Debug("Custom TLS handshake enabled",
 			zap.String("user_agent", userAgent))
 

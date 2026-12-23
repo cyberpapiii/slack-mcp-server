@@ -7,7 +7,9 @@ import (
 )
 
 func (c *WebClient) GetDNDInfoContext(ctx context.Context, user *string) (*slack.DNDStatus, error) {
-	return c.resolve().GetDNDInfoContext(ctx, user)
+	return pacedRead(ctx, c, "dnd.info", func(client *slack.Client) (*slack.DNDStatus, error) {
+		return client.GetDNDInfoContext(ctx, user)
+	})
 }
 
 func (c *WebClient) SetSnoozeContext(ctx context.Context, minutes int) (*slack.DNDStatus, error) {

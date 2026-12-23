@@ -16,10 +16,6 @@ var (
 	ErrBrowserSessionUnavailable = errors.New("browser-session Slack auth is unavailable; refresh browser tokens to restore browser-only Slack tools")
 	ErrInvalidPaginationCursor   = errors.New("invalid pagination cursor")
 
-	// ErrOutcomeUnknown marks a write whose result Slack did not report: it
-	// may have been applied.
-	ErrOutcomeUnknown = errors.New("Slack may have applied the change")
-
 	// ErrNothingWritten marks the failure of a read that a write makes first.
 	ErrNothingWritten = errors.New("nothing was written")
 

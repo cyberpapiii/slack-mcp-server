@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/korotovsky/slack-mcp-server/pkg/slackhttp"
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -172,7 +173,7 @@ func TestUnitListsOfficialFixtureCompatibility(t *testing.T) {
 	assert.Equal(t, "Slack Developer Docs", link.DisplayName)
 }
 
-func TestUnitListsMutationResponseFailuresReportUnknownOutcome(t *testing.T) {
+func TestUnitListsMutationResponseFailuresAreUnreadableReplies(t *testing.T) {
 	tests := []struct {
 		name   string
 		fake   *fakeSlack
@@ -205,7 +206,7 @@ func TestUnitListsMutationResponseFailuresReportUnknownOutcome(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			assert.ErrorIs(t, test.invoke(test.fake.lists()), ErrOutcomeUnknown)
+			assert.ErrorIs(t, test.invoke(test.fake.lists()), slackhttp.ErrUnreadableReply)
 		})
 	}
 }
