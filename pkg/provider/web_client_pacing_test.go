@@ -136,8 +136,8 @@ func TestUnitEnterpriseMergePacesEveryPage(t *testing.T) {
 	})
 }
 
-// A WebClient read is paced only if its method says so, so each one is either
-// driven by the test above or listed here with the writes.
+// A WebClient read is paced only if its method says so, so a new method has to
+// be classified here. A read added to paced also belongs in the test above.
 func TestUnitEveryWebClientMethodIsPacedOrListed(t *testing.T) {
 	paced := []string{"GetConversationHistoryContext", "GetConversationRepliesContext", "SearchContext", "SearchSemantic"}
 	unpacedReads := []string{

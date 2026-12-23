@@ -20,6 +20,9 @@ var (
 	// may have been applied.
 	ErrOutcomeUnknown = errors.New("Slack may have applied the change")
 
+	// ErrNothingWritten marks the failure of a read that a write makes first.
+	ErrNothingWritten = errors.New("nothing was written")
+
 	// ErrInvalidListInput marks a Slack List request refused before it was
 	// sent; the error itself names the field.
 	ErrInvalidListInput = errors.New("invalid Slack List input")
@@ -40,6 +43,11 @@ func IsMessageNotFound(err error) bool {
 	var slackErr slack.SlackErrorResponse
 	return errors.As(err, &slackErr) && slackErr.Err == errMessageNotFound.Err
 }
+
+// readBeforeWrite marks err with ErrNothingWritten and keeps its text.
+type readBeforeWrite struct{ error }
+
+func (e readBeforeWrite) Unwrap() []error { return []error{e.error, ErrNothingWritten} }
 
 // wrapSlack names the operation that failed, keeping the Slack error
 // underneath for the handler's error mapping.

@@ -46,12 +46,10 @@ type MessageMutation struct {
 	ScheduledMessageID string `json:"scheduled_message_id,omitempty"`
 }
 
-// MessageFilesProvider adds the message and upload operations to the client,
-// whose GetMessage it serves as is.
-type MessageFilesProvider struct{ MessageFilesClient }
+type MessageFilesProvider struct{ client MessageFilesClient }
 
 func newMessageFilesProvider(client MessageFilesClient) *MessageFilesProvider {
-	return &MessageFilesProvider{client}
+	return &MessageFilesProvider{client: client}
 }
 
 func (ap *ApiProvider) MessageFiles() *MessageFilesProvider {
@@ -59,7 +57,7 @@ func (ap *ApiProvider) MessageFiles() *MessageFilesProvider {
 }
 
 func (p *MessageFilesProvider) Upload(ctx context.Context, request FileUploadRequest) (UploadedFile, error) {
-	urlResponse, err := p.GetUploadURLExternalContext(ctx, slack.GetUploadURLExternalParameters{
+	urlResponse, err := p.client.GetUploadURLExternalContext(ctx, slack.GetUploadURLExternalParameters{
 		FileName:    request.Filename,
 		FileSize:    len(request.Data),
 		AltTxt:      request.AltText,
@@ -71,14 +69,14 @@ func (p *MessageFilesProvider) Upload(ctx context.Context, request FileUploadReq
 	if urlResponse == nil || urlResponse.UploadURL == "" || urlResponse.FileID == "" {
 		return UploadedFile{}, errors.New("get external upload URL: Slack returned an incomplete response")
 	}
-	if err := p.UploadExternalBytes(ctx, urlResponse.UploadURL, request.Filename, request.Data); err != nil {
+	if err := p.client.UploadExternalBytes(ctx, urlResponse.UploadURL, request.Filename, request.Data); err != nil {
 		return UploadedFile{}, fmt.Errorf("upload file bytes: %w", err)
 	}
 	title := request.Title
 	if title == "" {
 		title = request.Filename
 	}
-	completed, err := p.CompleteUploadExternalContext(ctx, slack.CompleteUploadExternalParameters{
+	completed, err := p.client.CompleteUploadExternalContext(ctx, slack.CompleteUploadExternalParameters{
 		Files:           []slack.FileSummary{{ID: urlResponse.FileID, Title: title}},
 		Channel:         request.ChannelID,
 		InitialComment:  request.InitialComment,
@@ -98,7 +96,7 @@ func (p *MessageFilesProvider) Schedule(ctx context.Context, channelID, text str
 	if threadTS != "" {
 		options = append(options, slack.MsgOptionTS(threadTS))
 	}
-	channel, id, err := p.ScheduleMessageContext(ctx, channelID, fmt.Sprintf("%d", postAt.Unix()), options...)
+	channel, id, err := p.client.ScheduleMessageContext(ctx, channelID, fmt.Sprintf("%d", postAt.Unix()), options...)
 	if err != nil {
 		return MessageMutation{}, err
 	}
@@ -106,7 +104,7 @@ func (p *MessageFilesProvider) Schedule(ctx context.Context, channelID, text str
 }
 
 func (p *MessageFilesProvider) Update(ctx context.Context, channelID, timestamp, text string) (MessageMutation, error) {
-	channel, ts, _, err := p.UpdateMessageContext(ctx, channelID, timestamp, slack.MsgOptionText(text, false))
+	channel, ts, _, err := p.client.UpdateMessageContext(ctx, channelID, timestamp, slack.MsgOptionText(text, false))
 	if err != nil {
 		return MessageMutation{}, err
 	}
@@ -114,11 +112,15 @@ func (p *MessageFilesProvider) Update(ctx context.Context, channelID, timestamp,
 }
 
 func (p *MessageFilesProvider) Delete(ctx context.Context, channelID, timestamp string) (MessageMutation, error) {
-	channel, ts, err := p.DeleteMessageContext(ctx, channelID, timestamp)
+	channel, ts, err := p.client.DeleteMessageContext(ctx, channelID, timestamp)
 	if err != nil {
 		return MessageMutation{}, err
 	}
 	return MessageMutation{ChannelID: channel, Timestamp: ts}, nil
+}
+
+func (p *MessageFilesProvider) GetMessage(ctx context.Context, channelID, timestamp string) (slack.Message, error) {
+	return p.client.GetMessage(ctx, channelID, timestamp)
 }
 
 // GetMessage returns the message at channelID and timestamp, or

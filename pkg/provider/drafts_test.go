@@ -37,3 +37,20 @@ func TestUnitDraftsFollowARecoveredBrowserSession(t *testing.T) {
 	require.Len(t, page.Drafts, 1)
 	assert.Equal(t, "C1", page.Drafts[0].ChannelID)
 }
+
+// drafts.update needs the draft's current timestamp, so it lists first.
+func TestUnitDraftUpdateMarksAFailedFirstRead(t *testing.T) {
+	drafts := alwaysAnswer(`{"ok":false,"error":"internal_error"}`).provider(ModeUserOAuthBrowser).Drafts()
+	_, err := drafts.UpdateDraft(t.Context(), Draft{ID: "Dr1"})
+	assert.ErrorIs(t, err, ErrNothingWritten)
+
+	drafts = newFakeSlack(func(call slackCall) *http.Response {
+		if call.Method == "drafts.list" {
+			return respond(http.StatusOK, `{"ok":true,"drafts":[{"id":"Dr1"}]}`)
+		}
+		return respond(http.StatusOK, `{"ok":false,"error":"internal_error"}`)
+	}).provider(ModeUserOAuthBrowser).Drafts()
+	_, err = drafts.UpdateDraft(t.Context(), Draft{ID: "Dr1"})
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrNothingWritten)
+}

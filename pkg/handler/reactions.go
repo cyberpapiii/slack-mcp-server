@@ -86,7 +86,11 @@ func (h *ReactionsHandler) PinsRemoveHandler(ctx context.Context, request mcp.Ca
 
 // Reading the message includes reactions without requiring reactions:read.
 func (h *ReactionsHandler) ReactionsGetHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	channel, timestamp, err := h.messageTarget(ctx, request)
+	channel, err := h.messages.requiredChannel(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	timestamp, err := messageTimestamp(request)
 	if err != nil {
 		return nil, err
 	}
@@ -119,27 +123,26 @@ func (h *ReactionsHandler) reactionTarget(ctx context.Context, tool string, requ
 	return slack.ItemRef{Channel: channel, Timestamp: timestamp}, emoji, nil
 }
 
-// writeTarget is messageTarget for a tool with a channel allowlist.
+// writeTarget reads the channel_id and timestamp of the message a write acts
+// on, resolving a channel name and checking the tool's allowlist.
 func (h *ReactionsHandler) writeTarget(ctx context.Context, tool string, request mcp.CallToolRequest) (string, string, error) {
-	channel, timestamp, err := h.messageTarget(ctx, request)
-	if err != nil {
-		return "", "", err
-	}
-	return channel, timestamp, h.settings.requireChannel(tool, channel)
-}
-
-// messageTarget reads the channel_id and timestamp of the message a tool acts
-// on, resolving a channel name.
-func (h *ReactionsHandler) messageTarget(ctx context.Context, request mcp.CallToolRequest) (string, string, error) {
 	channel, err := h.messages.requiredChannel(ctx, request)
 	if err != nil {
 		return "", "", err
 	}
+	if err := h.settings.requireChannel(tool, channel); err != nil {
+		return "", "", err
+	}
+	timestamp, err := messageTimestamp(request)
+	return channel, timestamp, err
+}
+
+func messageTimestamp(request mcp.CallToolRequest) (string, error) {
 	timestamp := request.GetString("timestamp", "")
 	if timestamp == "" {
-		return "", "", invalidArguments("timestamp is required")
+		return "", invalidArguments("timestamp is required")
 	}
-	return channel, timestamp, nil
+	return timestamp, nil
 }
 
 func (h *ReactionsHandler) Tools() []ToolDef {

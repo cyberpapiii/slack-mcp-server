@@ -120,7 +120,7 @@ func (h *ChannelMutationHandler) ConversationsArchiveHandler(ctx context.Context
 	}
 	preparation, err := h.service.PrepareArchive(ctx, channelID)
 	if err != nil {
-		return nil, readError(err)
+		return nil, err
 	}
 	arguments := struct {
 		ChannelID string `json:"channel_id"`

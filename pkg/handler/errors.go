@@ -152,6 +152,9 @@ func TypeError(err error, mutationAttempted bool) error {
 	if err == nil || errors.As(err, &typed) {
 		return err
 	}
+	if errors.Is(err, provider.ErrNothingWritten) {
+		mutationAttempted = false
+	}
 	if errors.Is(err, context.Canceled) {
 		if mutationAttempted {
 			return outcomeUnknown(err)
@@ -214,8 +217,9 @@ func TypeError(err error, mutationAttempted bool) error {
 	return err
 }
 
-// readError types the failure of a read a write tool makes before it changes
-// anything, so it stays safe to retry.
+// readError types the failure of a read a write handler makes before it changes
+// anything, so it stays safe to retry. A provider method that reads and then
+// writes marks its read with provider.ErrNothingWritten instead.
 func readError(err error) error { return TypeError(err, false) }
 
 func outcomeUnknown(err error) *ToolError {

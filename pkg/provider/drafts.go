@@ -98,7 +98,7 @@ func (p *BrowserDraftsProvider) CreateDraft(ctx context.Context, draft Draft) (D
 func (p *BrowserDraftsProvider) UpdateDraft(ctx context.Context, draft Draft) (Draft, error) {
 	current, err := p.GetDraft(ctx, draft.ID)
 	if err != nil {
-		return Draft{}, err
+		return Draft{}, readBeforeWrite{err}
 	}
 	updated, err := browserCall(p.client, "drafts.update", func(session *edge.Client) (edge.Draft, error) {
 		return session.DraftUpdate(ctx, draft.ID, current.UpdatedTS, draft.ChannelID, draft.ThreadTS, draft.Text)

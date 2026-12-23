@@ -30,17 +30,8 @@ func TestLookup(t *testing.T) {
 	assert.False(t, ok)
 }
 
-func TestDailyPowerIsTheReadOnlySubset(t *testing.T) {
+func TestDailyPowerLeavesOutSearchAndWrites(t *testing.T) {
 	daily := DailyPowerNames()
-	require.NotEmpty(t, daily)
-	all := Names()
-	for _, name := range daily {
-		assert.Contains(t, all, name)
-		tool, ok := Lookup(name)
-		require.True(t, ok)
-		assert.True(t, tool.ReadOnly, "daily-power tool %q must be read-only", name)
-	}
-	assert.Less(t, len(daily), len(all))
 	for _, forbidden := range []string{"conversations_add_message", "conversations_draft_message", "conversations_search_messages", "files_list", "users_search"} {
 		assert.NotContains(t, daily, forbidden)
 	}

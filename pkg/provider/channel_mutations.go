@@ -103,7 +103,7 @@ func (p *ChannelMutationProvider) ArchivePrepared(ctx context.Context, preparati
 func (p *ChannelMutationProvider) currentMutableChannel(ctx context.Context, channelID string) (*slack.Channel, error) {
 	channel, err := p.client.GetConversationInfoContext(ctx, &slack.GetConversationInfoInput{ChannelID: channelID})
 	if err != nil {
-		return nil, err
+		return nil, readBeforeWrite{err}
 	}
 	if channel == nil {
 		return nil, errors.New("Slack returned no channel")

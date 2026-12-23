@@ -204,3 +204,25 @@ func TestUnitChannelMutationsKeepTheCacheCurrent(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, cache.currentChannels().Channels, "C123", "an archived channel leaves the cache")
 }
+
+// Every channel write reads the channel first. Only that read's failure
+// promises nothing was written.
+func TestChannelWritesMarkAFailedFirstRead(t *testing.T) {
+	writes := map[string]func(*ChannelMutationProvider) error{
+		"rename":  func(p *ChannelMutationProvider) error { _, err := p.Rename(t.Context(), "C123", "x"); return err },
+		"topic":   func(p *ChannelMutationProvider) error { _, err := p.SetTopic(t.Context(), "C123", "x"); return err },
+		"purpose": func(p *ChannelMutationProvider) error { _, err := p.SetPurpose(t.Context(), "C123", "x"); return err },
+		"archive": func(p *ChannelMutationProvider) error {
+			_, err := p.ArchivePrepared(t.Context(), ArchivePreparation{Expected: stateFromChannel(testMutationChannel())})
+			return err
+		},
+	}
+	for name, write := range writes {
+		assert.ErrorIs(t, write(testChannelMutations(&fakeChannelMutationClient{})), ErrNothingWritten, name)
+
+		writeFailed := &fakeChannelMutationClient{infos: []*slack.Channel{testMutationChannel()}, mutationErr: context.DeadlineExceeded}
+		err := write(testChannelMutations(writeFailed))
+		assert.ErrorIs(t, err, context.DeadlineExceeded, name)
+		assert.NotErrorIs(t, err, ErrNothingWritten, name)
+	}
+}
