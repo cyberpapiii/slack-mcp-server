@@ -74,3 +74,14 @@ func TestUnitEveryAllowlistedToolRefusesADeniedChannel(t *testing.T) {
 		})
 	}
 }
+
+// A denied channel is the answer even when another argument is missing too.
+func TestUnitReactionWritesCheckTheChannelFirst(t *testing.T) {
+	settings, err := settingsWith(map[string]string{capability.ReactionAllowlist: "C456"})
+	require.NoError(t, err)
+	slack := &fakeSlack{}
+	_, err = NewReactionsHandler(slack, slack.pipeline(), settings).ReactionsAddHandler(t.Context(), toolRequest(map[string]any{"channel_id": "C123"}))
+	var typed *ToolError
+	require.ErrorAs(t, err, &typed)
+	assert.Equal(t, codePermissionDenied, typed.Code)
+}

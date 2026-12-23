@@ -7,7 +7,8 @@ services:
     ports:
       - "3001:3001"
     volumes:
-      - cache:/root/.cache/slack-mcp-server
+      - users_cache:/app/mcp-server/.users_cache.json
+      - channels_cache:/app/mcp-server/.channels_cache.json
     env_file:
       - .env
     environment:
@@ -15,7 +16,8 @@ services:
       SLACK_MCP_PORT: "3001"
 
 volumes:
-  cache:
+  users_cache:
+  channels_cache:
 
 networks:
   app-tier:

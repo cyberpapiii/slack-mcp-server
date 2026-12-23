@@ -4,8 +4,8 @@ services:
         context: .
         target: production
         dockerfile: Dockerfile
-    # To debug with delve on port 40000, build the dev target and uncomment
-    # entrypoint: /dlv debug /app/cmd/slack-mcp-server --headless --listen=:40000 --api-version=2 --log -- --transport sse
+    # Uncomment to have delve debug on port 40000
+    # command: /dlv debug /app/cmd/slack-mcp-server/main.go --headless --listen=:40000 --api-version=2 --log -- --transport sse
     restart: unless-stopped
     networks:
       - app-tier
@@ -19,7 +19,7 @@ services:
       SLACK_MCP_PORT: "3001"
     # If you use this docker-compose file with HTTP Toolkit, you likely want to set
     # SLACK_MCP_PROXY="http://host.docker.internal:8000"
-    # SLACK_MCP_SERVER_CA=<path in the container to the HTTP Toolkit CA PEM>
+    # SLACK_MCP_SERVER_CA_TOOLKIT="yes"
     extra_hosts:
      - "host.docker.internal:host-gateway"
 
