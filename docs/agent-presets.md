@@ -57,7 +57,7 @@ User,Channel,Text,Time,MsgID,ThreadTs,Reactions,AttachmentIDs,Files
   `…[attachment truncated; re-fetch this message with detail: full]`; that
   re-fetch (or `conversations_get_message`) is the lossless recovery route.
 
-Which tools register is decided only by `SLACK_MCP_ENABLED_TOOLS` (or the `SLACK_MCP_TOOL_PRESET` fallback). Three write families also honor a per-call channel allow/block list (`docs/architecture.md` "Tool surface"):
+Which tools register is decided only by `SLACK_MCP_ENABLED_TOOLS` (or the `SLACK_MCP_TOOL_PRESET` fallback). Three write families also honor a per-call channel allow/block list (`docs/architecture.md` "Tool registration"):
 
 - `SLACK_MCP_ADD_MESSAGE_TOOL`: posting, file uploads, message lifecycle and pins
 - `SLACK_MCP_REACTION_TOOL`: reactions

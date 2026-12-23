@@ -8,7 +8,7 @@ A **local fork** of [korotovsky/slack-mcp-server](https://github.com/korotovsky/
 go test ./pkg/handler   # inner loop: the package you are changing
 make check              # the whole gate, the same target CI runs (about 10s warm): lint + test + test-protocol
 make prepare            # go mod tidy + go fmt; no other target rewrites tracked files
-make deploy-local       # sign, install into bin/, restart Plug's server (about a minute without Slack tools)
+make deploy-local       # sign, install into bin/, restart Plug's server (Slack tools drop for a few seconds, up to a minute)
 make rollback-local     # swap back the binaries the last deploy replaced, and restart
 ```
 
