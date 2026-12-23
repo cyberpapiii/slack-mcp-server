@@ -39,13 +39,22 @@ func TestSavedWalkBounds(t *testing.T) {
 	fetched := 0
 	f.onGetMessage = func(string, string) { fetched++ }
 	h := NewSavedHandler(f, f.pipeline(), zap.NewNop(), Settings{})
-	r, err := h.SavedListHandler(t.Context(), toolRequest(map[string]any{"limit": 51}))
+	r, err := h.SavedListHandler(t.Context(), toolRequest(map[string]any{"filter": "todo", "limit": 51}))
 	require.NoError(t, err)
 	require.Equal(t, []int{50, 1}, f.limits)
 	require.Equal(t, 50, fetched)
 	require.Contains(t, ResultText(r), "#next_cursor: b")
 	require.Contains(t, ResultText(r), "#partial:")
 	require.Contains(t, ResultText(r), "C1,51.0")
+
+	// Slack mixes to-dos into "saved", so a small limit still reads whole pages.
+	f = &savedWalkFake{}
+	f.savedPages = []provider.SavedPage{savedPage("", "1.0")}
+	h = NewSavedHandler(f, f.pipeline(), zap.NewNop(), Settings{})
+	_, err = h.SavedListHandler(t.Context(), toolRequest(map[string]any{"limit": 1, "include_messages": false}))
+	require.NoError(t, err)
+	require.Equal(t, []int{50}, f.limits)
+
 	h = newStubSavedHandler([]provider.SavedPage{savedPage("a", "1.0"), savedPage("a", "2.0")}, nil, nil)
 	r, err = h.SavedListHandler(t.Context(), toolRequest(map[string]any{"include_messages": false}))
 	require.NoError(t, err)

@@ -99,6 +99,10 @@ func (h *SavedHandler) SavedListHandler(ctx context.Context, request mcp.CallToo
 // saved message. When the call's context ends partway, the rows already
 // listed are returned marked partial instead of being discarded.
 func (h *SavedHandler) listSaved(ctx context.Context, filter string, limit int, cursor string, includeMessages bool, mode text.OutputMode) (*mcp.CallToolResult, error) {
+	cursor, skip, err := decodeSavedCursor(cursor)
+	if err != nil {
+		return nil, err
+	}
 	var allItems []SavedItemRow
 	var allMessages []Message
 	nextCursor := ""
@@ -110,6 +114,7 @@ func (h *SavedHandler) listSaved(ctx context.Context, filter string, limit int, 
 	var stopErr error
 	var partial []string
 
+pages:
 	for len(allItems) < limit && stopErr == nil {
 		if cursor != "" {
 			if err := ctx.Err(); err != nil {
@@ -124,6 +129,10 @@ func (h *SavedHandler) listSaved(ctx context.Context, filter string, limit int, 
 		}
 		seen[cursor] = true
 		pageSize := min(limit-len(allItems), maxSavedPageSize)
+		if filter == savedFilter {
+			// Most of a page can be to-dos, which are dropped below.
+			pageSize = maxSavedPageSize
+		}
 		resp, err := h.api.SavedList(ctx, filter, pageSize, cursor)
 		if err != nil {
 			if len(allItems) > 0 && ctx.Err() != nil {
@@ -138,7 +147,14 @@ func (h *SavedHandler) listSaved(ctx context.Context, filter string, limit int, 
 		}
 		nextCursor = resp.NextCursor
 
-		for _, item := range resp.Items {
+		for i, item := range resp.Items {
+			if i < skip || !onList(item, filter) {
+				continue
+			}
+			if len(allItems) == limit {
+				nextCursor = encodeSavedCursor(cursor, i)
+				break pages
+			}
 			allItems = append(allItems, newSavedItemRow(item))
 
 			if !includeMessages || stopErr != nil || !item.IsMessage() {
@@ -161,6 +177,7 @@ func (h *SavedHandler) listSaved(ctx context.Context, filter string, limit int, 
 			allMessages = append(allMessages, msgs...)
 		}
 
+		skip = 0
 		if resp.NextCursor == "" {
 			break
 		}
@@ -176,7 +193,7 @@ func (h *SavedHandler) listSaved(ctx context.Context, filter string, limit int, 
 		if stopErr != nil {
 			return nil, stopErr
 		}
-		if len(partial) > 0 {
+		if len(partial) > 0 && nextCursor == "" {
 			return nil, errors.New(partial[0])
 		}
 	}
@@ -261,8 +278,40 @@ func savedDateDue(request mcp.CallToolRequest) (string, error) {
 	return strconv.FormatInt(due, 10), nil
 }
 
+const savedFilter = "saved"
+
 // savedFilters are the lists saved.list serves, the default first.
-var savedFilters = []string{"saved", "todo", "completed", "archived"}
+var savedFilters = []string{savedFilter, "todo", "completed", "archived"}
+
+// onList reports whether an item saved.list returned belongs to the list asked
+// for. Slack's "saved" filter dates from Later and answers everything in
+// progress, open to-dos included; only todo_state tells the two apart. It is
+// empty on a workspace that does not have To-dos yet.
+func onList(item provider.SavedItem, filter string) bool {
+	return filter != savedFilter || item.TodoState == "" || item.TodoState == "saved"
+}
+
+// A Slack cursor resumes at a page. When the limit is reached inside one,
+// saved_list hands out its own cursor: that page's, plus the items to skip.
+const savedCursorPrefix = "skip:"
+
+func encodeSavedCursor(pageCursor string, skip int) string {
+	return encodeCursor(savedCursorPrefix + strconv.Itoa(skip) + ":" + pageCursor)
+}
+
+func decodeSavedCursor(cursor string) (pageCursor string, skip int, err error) {
+	value, err := decodeCursor(cursor)
+	rest, ours := strings.CutPrefix(value, savedCursorPrefix)
+	if err != nil || !ours {
+		return cursor, 0, nil
+	}
+	count, pageCursor, ok := strings.Cut(rest, ":")
+	skip, err = strconv.Atoi(count)
+	if !ok || err != nil || skip < 0 {
+		return "", 0, invalidCursor(cursor)
+	}
+	return pageCursor, skip, nil
+}
 
 var savedTodoStates = []string{"to_do", "saved"}
 

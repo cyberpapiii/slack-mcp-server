@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -362,4 +363,68 @@ func TestUnitSavedListShowsASavedActivityMessage(t *testing.T) {
 	result, err := h.SavedListHandler(t.Context(), toolRequest(nil))
 	require.NoError(t, err)
 	assert.Contains(t, ResultText(result), "set the channel topic")
+}
+
+func savedItem(ts, todoState string) provider.SavedItem {
+	return provider.SavedItem{SavedRef: provider.SavedRef{ID: "C1", Ts: ts}, State: "in_progress", TodoState: todoState}
+}
+
+// Slack's "saved" filter also answers open to-dos.
+func TestUnitSavedListLeavesToDosOutOfSaved(t *testing.T) {
+	page := provider.SavedPage{Items: []provider.SavedItem{savedItem("1.0", "to_do"), savedItem("2.0", "saved"), savedItem("3.0", "")}}
+	list := func(filter string) string {
+		res, err := served(newStubSavedHandler([]provider.SavedPage{page}, nil, nil).
+			listSaved(t.Context(), filter, 50, "", false, text.ModeStandard))
+		require.NoError(t, err)
+		return ResultText(res)
+	}
+	saved := list("saved")
+	assert.NotContains(t, saved, "C1,1.0,")
+	assert.Contains(t, saved, "C1,2.0,")
+	assert.Contains(t, saved, "C1,3.0,", "a workspace without To-dos has no todo_state")
+	assert.Contains(t, list("todo"), "C1,1.0,")
+}
+
+func TestUnitSavedListResumesInsideAPage(t *testing.T) {
+	page := provider.SavedPage{NextCursor: "c3", Items: []provider.SavedItem{
+		savedItem("1.0", "saved"), savedItem("2.0", "to_do"), savedItem("3.0", "saved"), savedItem("4.0", "saved"),
+	}}
+	// Slack serves the same page to both calls: the second resumes inside it.
+	h := newStubSavedHandler([]provider.SavedPage{page, page}, nil, nil)
+	list := func(cursor string) string {
+		res, err := served(h.listSaved(t.Context(), "saved", 2, cursor, false, text.ModeStandard))
+		require.NoError(t, err)
+		return ResultText(res)
+	}
+
+	first := list("c2")
+	assert.Contains(t, first, "C1,1.0,")
+	assert.Contains(t, first, "C1,3.0,")
+	assert.NotContains(t, first, "C1,4.0,")
+	cursor := encodeSavedCursor("c2", 3)
+	assert.Contains(t, first, "#next_cursor: "+cursor)
+
+	h.api.(*fakeSlack).savedPages = append(h.api.(*fakeSlack).savedPages, provider.SavedPage{})
+	second := list(cursor)
+	assert.NotContains(t, second, "C1,3.0,")
+	assert.Contains(t, second, "C1,4.0,")
+	assert.NotContains(t, second, "#next_cursor:")
+
+	pageCursor, skip, err := decodeSavedCursor(cursor)
+	require.NoError(t, err)
+	assert.Equal(t, "c2", pageCursor)
+	assert.Equal(t, 3, skip)
+	_, _, err = decodeSavedCursor(encodeCursor("skip:x:c2"))
+	assert.ErrorContains(t, err, "invalid cursor")
+}
+
+func TestUnitSavedListOffersACursorAfterPagesOfOnlyToDos(t *testing.T) {
+	var pages []provider.SavedPage
+	for i := range maxSavedPages {
+		pages = append(pages, provider.SavedPage{NextCursor: fmt.Sprintf("c%d", i+1), Items: []provider.SavedItem{savedItem("1.0", "to_do")}})
+	}
+	res, err := served(newStubSavedHandler(pages, nil, nil).listSaved(t.Context(), "saved", 1, "", false, text.ModeStandard))
+	require.NoError(t, err)
+	assert.False(t, res.IsError)
+	assert.Contains(t, ResultText(res), fmt.Sprintf("#next_cursor: c%d", maxSavedPages))
 }
