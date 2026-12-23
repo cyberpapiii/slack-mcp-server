@@ -8,6 +8,8 @@ This repository is a **local fork** of [korotovsky/slack-mcp-server](https://git
 make deps          # go mod download
 make lint          # go vet + gofmt check + `go mod tidy -diff` (read-only)
 make test          # unit tests with -race (CI gate); live tests are behind the integration build tag
+make test-protocol # wire checks against a demo server: transports, auth, tool counts and sizes
+make check         # lint + test + test-protocol, the gate CI runs
 make test-integration  # needs Slack/ngrok secrets
 make build         # outputs ./build/slack-mcp-server (read-only: no tidy/format)
 make prepare       # go mod tidy + go fmt, the only targets that rewrite files
@@ -18,8 +20,8 @@ go build -o build/slack-mcp-auth ./cmd/slack-mcp-auth      # OAuth helper: manif
 
 `scripts/perf.sh [since] [until]` is the read-only field harness. It reads Plug's daily logs and prints per-tool latency percentiles (n, p50, p75, p95, max), cold-start times, and failed calls for the slack server. Pass a deploy date as `since` or `until` to compare before and after.
 
-`make lint && make test` is the whole verification gate. Neither mutates the
-working tree; `make build` no longer runs `tidy`/`format` either, so it is safe
+`make check` is the whole verification gate, the same target CI runs. It does
+not mutate the working tree; `make build` no longer runs `tidy`/`format` either, so it is safe
 mid-review. Run `make prepare` explicitly when you want the tree reformatted.
 
 After changing Go code, run `make deploy-local` so Cursor picks up the new binary.
@@ -51,6 +53,8 @@ The server logs a warning after three seconds if a live Keychain read stalls.
 | Cursor entry | `~/.cursor/mcp.json` → `plug connect` |
 
 Managed OAuth lives in the Keychain item `SLACK_MCP_OAUTH_KEYCHAIN_ACCOUNT` names, with the rotating refresh token. Lists and DND tools and full canvas reads need it. If the login cannot load (`invalid_refresh_token`, a denied Keychain prompt), the server starts on the browser session instead of exiting, logs at Error, and `slack_auth_status` reports `oauth_credential.state: unavailable` with the fix: `slack-mcp-auth login --client-id <id> --team <T> --user <U> --replace --preset legacy-full`, then restart. Do not remove the variable to get the server back up; that hides 9 tools and reports nothing wrong. It stays fatal when there is no browser session to fall back on.
+
+`SLACK_MCP_OAUTH_TEAM_ID` and `SLACK_MCP_OAUTH_USER_ID` are defaults for the `--team` and `--user` of `slack-mcp-auth login`; the server does not read them.
 
 Auth tokens (`SLACK_MCP_XOXC_TOKEN`, `SLACK_MCP_XOXD_TOKEN`, etc.) live in the environment Plug resolves. Never commit them.
 
@@ -86,13 +90,13 @@ Documented solutions: `docs/solutions/`, past problems solved in this repo (bugs
 
 Plug deployment uses `SLACK_MCP_ENABLED_TOOLS` as an allowlist. Adding a new tool to the server does **not** expose it in Cursor until the name is added to that env list and Plug is restarted.
 
-Tool registration has one rule (`handler.Availability`, `pkg/handler/availability.go`, which `slack_auth_status` also reports from): a tool is served iff its name is in the resolved enabled-tools list and the running credentials meet its `Requires` (`capability.Requirement.Met`, over the provider's `UserToken`/`UserOAuth`/`BrowserSession` predicates; the requirement table in `pkg/capability` also names each one's missing-credential code and whether it can degrade at run time); `CacheReady` tools wait for warm-up. The list comes from `capability.Select`: `--enabled-tools` or `--tool-preset` when given (a preset flag beats an inherited `SLACK_MCP_ENABLED_TOOLS`), otherwise `SLACK_MCP_ENABLED_TOOLS`, otherwise `SLACK_MCP_TOOL_PRESET` (`capability.DefaultPreset` `legacy-full`, every tool, or `daily-power`, read-only). Matching is an exact per-entry comparison. `slack-mcp-auth login`/`manifest` resolve the same way (`--enabled-tools`, `--preset`, defaulting to the same env vars) so the login asks for the scopes the served tools need, and the server warns at startup when the stored login lacks any. A tool outside the list never appears in `tools/list`; there are no per-tool boolean gate variables. Any leftover `SLACK_MCP_*_TOOL` variable other than the three below is ignored and logged as a warning at startup.
+Tool registration has one rule (`handler.Availability`, `pkg/handler/availability.go`, which `slack_auth_status` also reports from): a tool is served iff its name is in the resolved enabled-tools list and the running credentials meet its `Requires` (`capability.Requirement.Met`, over the provider's `UserToken`/`UserOAuth`/`BrowserSession` predicates; the requirement table in `pkg/capability` also names each one's missing-credential code and whether it can degrade at run time); `CacheReady` tools wait for warm-up. The list comes from `capability.Select`: `--enabled-tools` or `--tool-preset` when given (a preset flag beats an inherited `SLACK_MCP_ENABLED_TOOLS`), otherwise `SLACK_MCP_ENABLED_TOOLS`, otherwise `SLACK_MCP_TOOL_PRESET` (`capability.DefaultPreset` `legacy-full`, every tool including writes, or `daily-power`, `triage`, `research`, `communication`, `workspace`). Matching is an exact per-entry comparison. `slack-mcp-auth login`/`manifest` resolve the same way (`--enabled-tools`, `--preset`, defaulting to the same env vars) so the login asks for the scopes the served tools need, and the server warns at startup when the stored login lacks any. A tool outside the list never appears in `tools/list`; there are no per-tool boolean gate variables. Any leftover `SLACK_MCP_*_TOOL` variable other than the three below is ignored and logged as a warning at startup.
 
 Three write families additionally take a channel allow/block list (the catalog's `ChannelAllowlist` column), parsed once at startup into `handler.Settings` and checked in the handler on the resolved channel ID (`Settings.requireChannel`); `TestUnitEveryAllowlistedToolRefusesADeniedChannel` (`pkg/handler/allowlist_test.go`) fails if a listed tool skips the check:
 
 | Env var | Scopes | Value |
 |---------|--------|-------|
-| `SLACK_MCP_ADD_MESSAGE_TOOL` | `conversations_add_message`, `messages_schedule`, `messages_update`, `messages_delete`, `pins_add`, `pins_remove` | empty or `true`/`1`/`yes` = every channel; `C1,C2` = only those; `!C1,!C2` = all except those |
+| `SLACK_MCP_ADD_MESSAGE_TOOL` | `conversations_add_message`, `files_upload`, `messages_schedule`, `messages_update`, `messages_delete`, `pins_add`, `pins_remove` | empty or `true`/`1`/`yes` = every channel; `C1,C2` = only those; `!C1,!C2` = all except those |
 | `SLACK_MCP_REACTION_TOOL` | `reactions_add`, `reactions_remove` | same shape |
 | `SLACK_MCP_CHANNEL_MANAGEMENT_TOOL` | `channels_rename`, `channels_set_topic`, `channels_set_purpose`, `channels_archive` | same shape |
 
@@ -138,7 +142,7 @@ If users or channels cache warm-up fails after the 3 fast attempts, the server r
 1. `git fetch origin && git rev-list --left-right --count HEAD...origin/master`
 2. Merge `origin/master` on a backup branch first (`codex/pre-upstream-update-YYYYMMDD`)
 3. Resolve conflicts preferring upstream for shared infra; preserve local tool/handler behavior. Upstream still imports `github.com/rusq/slackdump/v3/auth`; this fork replaced it with `pkg/slackcreds`, so re-map `auth.Provider`/`auth.ValueAuth`/`auth.NewValueAuth` in anything a merge brings in rather than re-adding the dependency
-4. `make test` must pass (includes cache SWR and block-kit tests)
+4. `make check` must pass (includes cache SWR and block-kit tests)
 5. Rebuild `bin/slack-mcp-server`, restart Plug, smoke one read tool + one local-only tool
 6. Update this file if tool names or env vars changed
 

@@ -7,7 +7,8 @@
 # runs can be diffed.
 #
 # usage: scripts/toolslist-snapshot.sh [preset] [out.json]
-#   preset  legacy-full (default) | daily-power
+#   preset  legacy-full (default) | daily-power | triage | research |
+#           communication | workspace
 #   out     defaults to .audit/toolslist-<preset>.json
 set -euo pipefail
 

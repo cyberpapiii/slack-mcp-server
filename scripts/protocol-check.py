@@ -14,6 +14,7 @@ import time
 MODERN = '2026-07-28'
 CLIENT = {'name': 'wire-check', 'version': '1'}
 IDS = itertools.count(1)
+TOOL_COUNTS = {'legacy-full': 73, 'daily-power': 17}
 META = {'io.modelcontextprotocol/protocolVersion': MODERN,
         'io.modelcontextprotocol/clientCapabilities': {},
         'io.modelcontextprotocol/clientInfo': CLIENT}
@@ -144,7 +145,7 @@ def network(binary):
 
 
 def main(binary, baseline=None):
-    for profile, size in [('legacy-full', 73), ('daily-power', 17)]:
+    for profile, size in TOOL_COUNTS.items():
         tools = catalog(binary, '2025-03-26', profile)
         assert len(tools) == size
         if baseline:
@@ -162,7 +163,7 @@ def main(binary, baseline=None):
                     assert {k:v for k,v in spec.items() if k!='description'} == {
                         k:v for k,v in changed.items() if k!='description'}, (name,key)
     for version in ('2025-06-18', '2025-11-25', MODERN):
-        assert len(catalog(binary, version)) == 73
+        assert len(catalog(binary, version)) == TOOL_COUNTS['legacy-full']
     for name in ['triage', 'research', 'communication', 'workspace']:
         catalog(binary, MODERN, name)
     network(binary)

@@ -20,6 +20,8 @@ make build-auth
   --preset legacy-full
 ```
 
+`--client-id`, `--team` and `--user` default to `SLACK_MCP_OAUTH_CLIENT_ID`, `SLACK_MCP_OAUTH_TEAM_ID` and `SLACK_MCP_OAUTH_USER_ID`.
+
 Create a private Slack app from the generated manifest first. Its exact redirect URL is `http://127.0.0.1:19453/oauth/callback`. Enabling Slack PKCE marks that app as a public client and cannot be undone without Slack support. The helper opens Slack's permission page, receives the localhost callback, verifies the exact team and user through `auth.test`, and stores the rotating credential in macOS Keychain under `slack-mcp-local` by default. The client secret is optional for PKCE public clients.
 
 Configure Plug with identifiers only, then restart the server:
