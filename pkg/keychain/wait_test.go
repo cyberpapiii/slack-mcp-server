@@ -15,8 +15,8 @@ func TestUnitWarnWhileWaitingLogsAStalledKeychainRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		core, logs := observer.New(zapcore.WarnLevel)
 
-		stop := WarnWhileWaiting(zap.New(core), 5*time.Millisecond, "oauth")
-		time.Sleep(time.Second)
+		stop := WarnWhileWaiting(zap.New(core), "oauth")
+		time.Sleep(promptAfter)
 		synctest.Wait()
 		stop()
 
@@ -33,7 +33,8 @@ func TestUnitWarnWhileWaitingStaysQuietForAFastRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		core, logs := observer.New(zapcore.DebugLevel)
 
-		stop := WarnWhileWaiting(zap.New(core), 50*time.Millisecond, "oauth")
+		stop := WarnWhileWaiting(zap.New(core), "oauth")
+		time.Sleep(promptAfter - time.Millisecond)
 		stop()
 		time.Sleep(time.Second)
 		synctest.Wait()

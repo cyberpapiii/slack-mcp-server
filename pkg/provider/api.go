@@ -99,7 +99,7 @@ func New(logger *zap.Logger) (*ApiProvider, error) {
 	if creds.OAuthKeychainAccount != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		var managedErr error
-		stop := keychain.WarnWhileWaiting(logger, keychain.PromptAfter, "oauth")
+		stop := keychain.WarnWhileWaiting(logger, "oauth")
 		managedManager, managedRecord, managedErr = loadManagedOAuth(ctx, creds, logger)
 		stop()
 		cancel()
@@ -122,7 +122,7 @@ func New(logger *zap.Logger) (*ApiProvider, error) {
 			oauthFallbackToken = xoxbToken
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		stop := keychain.WarnWhileWaiting(logger, keychain.PromptAfter, "browser")
+		stop := keychain.WarnWhileWaiting(logger, "browser")
 		browserCredentials, loadErr := resolveBrowserStartupCredentials(ctx, account, oauthFallbackToken, xoxcToken, xoxdToken)
 		stop()
 		cancel()
@@ -262,6 +262,7 @@ func newProvider(authProvider slackcreds.Value, creds CredentialConfig, cache ca
 	scope := cacheScope(ap.client.authResponse.TeamID, ap.client.authResponse.UserID, mode)
 	cacheDir, err := cachedir.Dir()
 	if err != nil {
+		cacheDir = "."
 		logger.Warn("User cache directory unavailable; caching in the working directory", zap.Error(err))
 	}
 	usersCache := cache.usersPath
