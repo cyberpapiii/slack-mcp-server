@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/limiter"
+	"github.com/korotovsky/slack-mcp-server/pkg/provider/edge"
 	"github.com/slack-go/slack"
 	"go.uber.org/zap"
 )
@@ -11,8 +12,8 @@ import (
 func (c *MCPSlackClient) LeaveConversationContext(ctx context.Context, channelID string) (bool, error) {
 	if c.isEnterprise && c.mode == ModeBrowser {
 		// Edge webclient path bypasses enterprise_is_restricted on session tokens.
-		notInChannel, err := browserCall(c, "conversations.leave", func() (bool, error) {
-			return c.edgeClient.Load().LeaveConversation(ctx, channelID)
+		notInChannel, err := browserCall(c, "conversations.leave", func(session *edge.Client) (bool, error) {
+			return session.LeaveConversation(ctx, channelID)
 		})
 		if err == nil {
 			return notInChannel, nil
@@ -36,8 +37,8 @@ func (c *MCPSlackClient) GetConversationsContext(ctx context.Context, params *sl
 	}
 	// Edge alone is partial (issue #73), so it is merged with the fully
 	// paginated standard API.
-	edgeChannels, edgeErr := browserCall(c, "conversation list", func() ([]slack.Channel, error) {
-		return c.edgeClient.Load().GetConversationsContext(ctx)
+	edgeChannels, edgeErr := browserCall(c, "conversation list", func(session *edge.Client) ([]slack.Channel, error) {
+		return session.GetConversationsContext(ctx)
 	})
 	if edgeErr != nil {
 		c.logger.Debug("Edge channel list failed; using the Web API alone", zap.Error(edgeErr))

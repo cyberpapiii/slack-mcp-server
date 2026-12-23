@@ -4,49 +4,46 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/keychain"
+	"github.com/korotovsky/slack-mcp-server/pkg/slackcreds"
 )
 
 const browserKeychainService = "slack-mcp-server.browser"
 
-// BrowserTokenRecord is the browser session item in the Keychain. Items
-// written by earlier versions also carry team_id and user_id; decoding
-// ignores them.
-type BrowserTokenRecord struct {
-	Version int    `json:"version"`
-	XOXC    string `json:"xoxc"`
-	XOXD    string `json:"xoxd"`
+// browserSource is where the browser session's tokens come from: the Keychain
+// item account names, or the xoxc and xoxd of the environment without one.
+type browserSource struct {
+	account    string
+	xoxc, xoxd string
+	keychain   keychain.Store
 }
 
-func (BrowserTokenRecord) String() string { return "[REDACTED browser credential]" }
-
-type BrowserCredentialStore struct {
-	account  string
-	keychain keychain.Store
+func (s browserSource) configured() bool {
+	return s.account != "" || (s.xoxc != "" && s.xoxd != "")
 }
 
-func NewBrowserCredentialStore(account string) (*BrowserCredentialStore, error) {
-	account = strings.TrimSpace(account)
-	if account == "" {
-		return nil, errors.New("browser Keychain account is required")
+// load reads the tokens as they are now, so a refreshed Keychain item is
+// picked up.
+func (s browserSource) load(ctx context.Context) (slackcreds.Value, error) {
+	if s.account == "" {
+		return slackcreds.New(s.xoxc, s.xoxd)
 	}
-	return &BrowserCredentialStore{account: account, keychain: keychain.Platform()}, nil
-}
-
-func (s *BrowserCredentialStore) Load(ctx context.Context) (BrowserTokenRecord, error) {
 	raw, err := s.keychain.Read(ctx, browserKeychainService, s.account)
+	if errors.Is(err, keychain.ErrNotFound) {
+		return slackcreds.Value{}, errors.New("browser credential not found in macOS Keychain")
+	}
 	if err != nil {
-		if errors.Is(err, keychain.ErrNotFound) {
-			return BrowserTokenRecord{}, errors.New("browser credential not found in macOS Keychain")
-		}
 		// Keychain errors are replaced wholesale because they may carry item data.
-		return BrowserTokenRecord{}, errors.New("browser credential lookup in macOS Keychain failed: access denied or Keychain unavailable")
+		return slackcreds.Value{}, errors.New("browser credential lookup in macOS Keychain failed: access denied or Keychain unavailable")
 	}
-	var record BrowserTokenRecord
-	if json.Unmarshal(raw, &record) != nil || record.Version != 1 || record.XOXC == "" || record.XOXD == "" {
-		return BrowserTokenRecord{}, errors.New("browser credential in macOS Keychain is corrupt")
+	var item struct {
+		Version int    `json:"version"`
+		XOXC    string `json:"xoxc"`
+		XOXD    string `json:"xoxd"`
 	}
-	return record, nil
+	if json.Unmarshal(raw, &item) != nil || item.Version != 1 || item.XOXC == "" || item.XOXD == "" {
+		return slackcreds.Value{}, errors.New("browser credential in macOS Keychain is corrupt")
+	}
+	return slackcreds.New(item.XOXC, item.XOXD)
 }

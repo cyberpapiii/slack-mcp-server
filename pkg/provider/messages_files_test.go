@@ -6,8 +6,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
-	"net/http"
-	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/slack-go/slack"
@@ -16,12 +15,13 @@ import (
 )
 
 type fakeMessageFilesClient struct {
+	MessageFilesClient
+
 	calls       []string
 	uploadData  []byte
 	uploadType  string
 	uploadErr   error
 	completeErr error
-	replies     []slack.Message
 }
 
 func (f *fakeMessageFilesClient) GetUploadURLExternalContext(context.Context, slack.GetUploadURLExternalParameters) (*slack.GetUploadURLExternalResponse, error) {
@@ -40,20 +40,6 @@ func (f *fakeMessageFilesClient) CompleteUploadExternalContext(_ context.Context
 	}
 	return &slack.CompleteUploadExternalResponse{Files: params.Files}, nil
 }
-func (*fakeMessageFilesClient) ScheduleMessageContext(context.Context, string, string, ...slack.MsgOption) (string, string, error) {
-	return "C1", "Q1", nil
-}
-func (*fakeMessageFilesClient) UpdateMessageContext(context.Context, string, string, ...slack.MsgOption) (string, string, string, error) {
-	return "C1", "1.000001", "", nil
-}
-func (*fakeMessageFilesClient) DeleteMessageContext(context.Context, string, string) (string, string, error) {
-	return "C1", "1.000001", nil
-}
-func (f *fakeMessageFilesClient) GetConversationRepliesContext(context.Context, *slack.GetConversationRepliesParameters) ([]slack.Message, bool, string, error) {
-	f.calls = append(f.calls, "replies")
-	return f.replies, false, "", nil
-}
-
 func TestUnitMessageFilesUploadRunsExternalPipelineOnce(t *testing.T) {
 	client := &fakeMessageFilesClient{}
 	result, err := NewMessageFilesProvider(client).Upload(context.Background(), FileUploadRequest{
@@ -74,63 +60,50 @@ func TestUnitMessageFilesUploadNeverCompletesAfterByteFailure(t *testing.T) {
 }
 
 func TestUnitUploadExternalBytesPostsMultipartFileOnce(t *testing.T) {
-	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		calls++
-		assert.Equal(t, http.MethodPost, request.Method)
-		mediaType := request.Header.Get("Content-Type")
-		_, params, err := mime.ParseMediaType(mediaType)
-		require.NoError(t, err)
-		reader := multipart.NewReader(request.Body, params["boundary"])
-		part, err := reader.NextPart()
-		require.NoError(t, err)
-		assert.Equal(t, "proof.pdf", part.FileName())
-		body, err := io.ReadAll(part)
-		require.NoError(t, err)
-		assert.Equal(t, []byte("pdf"), body)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-
-	client := slack.New("xoxp-test", slack.OptionHTTPClient(server.Client()), slack.OptionAPIURL(server.URL+"/"))
-	err := (&WebClient{client: &MCPSlackClient{slackClient: client}}).UploadExternalBytes(context.Background(), server.URL+"/upload", "proof.pdf", []byte("pdf"))
+	fake := alwaysAnswer("OK")
+	err := fake.webClient().UploadExternalBytes(t.Context(), "https://files.slack.com/upload/v1/abc", "proof.pdf", []byte("pdf"))
 	require.NoError(t, err)
-	assert.Equal(t, 1, calls)
+
+	call := fake.only(t)
+	assert.Equal(t, "https://files.slack.com/upload/v1/abc", call.URL)
+	_, params, err := mime.ParseMediaType(call.Header.Get("Content-Type"))
+	require.NoError(t, err)
+	part, err := multipart.NewReader(strings.NewReader(call.Body), params["boundary"]).NextPart()
+	require.NoError(t, err)
+	assert.Equal(t, "proof.pdf", part.FileName())
+	body, err := io.ReadAll(part)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("pdf"), body)
 }
 
 // GetMessage reads through conversations.replies, which answers for a thread
 // reply that conversations.history omits as well as for a channel message.
-func TestUnitGetMessageFindsThreadRepliesAndChannelMessages(t *testing.T) {
-	for name, threadTs := range map[string]string{"thread reply": "1710000000.000100", "channel message": ""} {
-		t.Run(name, func(t *testing.T) {
-			msg := slack.Message{}
-			msg.Timestamp = "1710000000.000200"
-			msg.ThreadTimestamp = threadTs
-			msg.Text = name
-			msg.User = "U1"
+func TestUnitGetMessageReadsConversationsReplies(t *testing.T) {
+	fake := alwaysAnswer(`{"ok":true,"messages":[{"ts":"1710000000.000200","thread_ts":"1710000000.000100","user":"U1","text":"hi"}]}`)
+	got, err := fake.provider(ModeUserOAuth).MessageFiles().GetMessage(t.Context(), "C1", "1710000000.000200")
+	require.NoError(t, err)
+	assert.Equal(t, "1710000000.000200", got.Timestamp)
+	assert.Equal(t, "hi", got.Text)
+	assert.Equal(t, "U1", got.User)
 
-			client := &fakeMessageFilesClient{replies: []slack.Message{msg}}
-			got, err := NewMessageFilesProvider(client).GetMessage(context.Background(), "C1", msg.Timestamp)
-			require.NoError(t, err)
-			assert.Equal(t, msg.Timestamp, got.Timestamp)
-			assert.Equal(t, name, got.Text)
-			assert.Equal(t, "U1", got.User)
-			assert.Equal(t, []string{"replies"}, client.calls)
-		})
-	}
+	call := fake.only(t)
+	assert.Equal(t, "conversations.replies", call.Method)
+	assert.Equal(t, "C1", call.Form.Get("channel"))
+	assert.Equal(t, "1710000000.000200", call.Form.Get("ts"))
+	assert.Equal(t, "1", call.Form.Get("limit"))
+	assert.Equal(t, "1", call.Form.Get("inclusive"))
 }
 
 func TestUnitGetMessageRequiresTheAskedTimestamp(t *testing.T) {
-	parent := slack.Message{Msg: slack.Msg{Timestamp: "1712345678.000100"}}
-	client := &fakeMessageFilesClient{replies: []slack.Message{parent}}
-
-	_, err := NewMessageFilesProvider(client).GetMessage(context.Background(), "C1", "1712345678.000200")
-	var slackErr slack.SlackErrorResponse
-	require.ErrorAs(t, err, &slackErr, "Slack answered with another message")
-	assert.Equal(t, "message_not_found", slackErr.Err)
-	assert.True(t, IsMessageNotFound(err))
-
-	_, err = fetchMessage(context.Background(), &fakeMessageFilesClient{}, "C1", "1712345678.000100")
-	assert.True(t, IsMessageNotFound(err), "no message at all")
+	for name, body := range map[string]string{
+		"another message": `{"ok":true,"messages":[{"ts":"1712345678.000100"}]}`,
+		"no message":      `{"ok":true,"messages":[]}`,
+	} {
+		_, err := alwaysAnswer(body).webClient().GetMessage(t.Context(), "C1", "1712345678.000200")
+		var slackErr slack.SlackErrorResponse
+		require.ErrorAs(t, err, &slackErr, name)
+		assert.Equal(t, "message_not_found", slackErr.Err, name)
+		assert.True(t, IsMessageNotFound(err), name)
+	}
 	assert.False(t, IsMessageNotFound(slack.SlackErrorResponse{Err: "channel_not_found"}))
 }

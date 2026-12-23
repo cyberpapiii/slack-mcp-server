@@ -73,6 +73,10 @@ func (c *WebClient) GetConversationsForUserContext(ctx context.Context, params *
 	return c.resolve().GetConversationsForUserContext(ctx, params)
 }
 
+func (c *WebClient) MarkConversationContext(ctx context.Context, channel, ts string) error {
+	return c.resolve().MarkConversationContext(ctx, channel, ts)
+}
+
 func (c *WebClient) JoinConversationContext(ctx context.Context, channelID string) (*slack.Channel, string, []string, error) {
 	return c.resolve().JoinConversationContext(ctx, channelID)
 }
@@ -134,11 +138,10 @@ type keywordQuery struct {
 	params slack.SearchParameters
 }
 
-func (c *WebClient) SearchContext(ctx context.Context, query string, params slack.SearchParameters) (*slack.SearchMessages, *slack.SearchFiles, error) {
-	messages, err := c.client.keyword.do(ctx, c, "search.messages", keywordQuery{query, params}, func(ctx context.Context, client *slack.Client) (*slack.SearchMessages, error) {
+func (c *WebClient) SearchContext(ctx context.Context, query string, params slack.SearchParameters) (*slack.SearchMessages, error) {
+	return c.client.keyword.do(ctx, c, "search.messages", keywordQuery{query, params}, func(ctx context.Context, client *slack.Client) (*slack.SearchMessages, error) {
 		return client.SearchMessagesContext(ctx, query, params)
 	})
-	return messages, nil, err
 }
 
 func (c *WebClient) GetFilesContext(ctx context.Context, params slack.GetFilesParameters) ([]slack.File, *slack.Paging, error) {

@@ -1,36 +1,57 @@
 package provider
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
 	"testing"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
+	"github.com/korotovsky/slack-mcp-server/pkg/keychain/keychaintest"
+	"github.com/korotovsky/slack-mcp-server/pkg/oauthcred"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
 
+// testEnvironment has an empty Keychain and an auth.test that always answers
+// as T1/U1.
+func testEnvironment() (environment, *keychaintest.Fake) {
+	store := keychaintest.New()
+	return environment{
+		keychain:   store,
+		oauthStore: func(string) (oauthcred.Store, error) { return failingOAuthStore{}, nil },
+		authTest:   authTestAs("T1", "U1"),
+	}, store
+}
+
+type failingOAuthStore struct{ oauthcred.Store }
+
+func (failingOAuthStore) Load(context.Context) (oauthcred.Record, error) {
+	return oauthcred.Record{}, errors.New("OAuth credential not found")
+}
+
+func startProvider(t *testing.T, creds CredentialConfig, env environment) (*ApiProvider, error) {
+	t.Helper()
+	ap, err := newFromCredentials(creds, env, zap.NewNop())
+	if err == nil {
+		t.Cleanup(ap.Close)
+	}
+	return ap, err
+}
+
 func TestDemoCredentialsBuildFullClient(t *testing.T) {
-	for name, env := range map[string]map[string]string{
-		"xoxp":      {"SLACK_MCP_XOXP_TOKEN": "demo"},
-		"xoxc_xoxd": {"SLACK_MCP_XOXC_TOKEN": "demo", "SLACK_MCP_XOXD_TOKEN": "demo"},
+	for name, creds := range map[string]CredentialConfig{
+		"xoxp":      {XOXP: "demo"},
+		"xoxc_xoxd": {XOXC: "demo", XOXD: "demo"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, k := range []string{"SLACK_MCP_XOXP_TOKEN", "SLACK_MCP_XOXB_TOKEN", "SLACK_MCP_XOXC_TOKEN", "SLACK_MCP_XOXD_TOKEN", "SLACK_MCP_OAUTH_KEYCHAIN_ACCOUNT", "SLACK_MCP_BROWSER_KEYCHAIN_ACCOUNT"} {
-				t.Setenv(k, "")
-			}
-			for k, v := range env {
-				t.Setenv(k, v)
-			}
-			ap, err := New(zap.NewNop())
+			env, _ := testEnvironment()
+			ap, err := startProvider(t, creds, env)
 			require.NoError(t, err)
-			defer ap.Close()
-			require.NotNil(t, ap.WebAPI(), "demo must expose the Web API surface")
 
 			assert.Equal(t, "TEAM123456", ap.Identity().TeamID)
-
 			assert.Equal(t, ModeDemo, ap.Mode())
 			for _, requirement := range []capability.Requirement{capability.UserToken, capability.UserOAuth, capability.BrowserSession} {
 				assert.True(t, requirement.Met(ap), "demo registers every tool")
@@ -40,30 +61,48 @@ func TestDemoCredentialsBuildFullClient(t *testing.T) {
 }
 
 func TestUnitFailedManagedOAuthFallsBackToBrowserSession(t *testing.T) {
-	for _, k := range []string{"SLACK_MCP_XOXP_TOKEN", "SLACK_MCP_XOXB_TOKEN", "SLACK_MCP_OAUTH_CLIENT_ID", "SLACK_MCP_BROWSER_KEYCHAIN_ACCOUNT"} {
-		t.Setenv(k, "")
-	}
-	t.Setenv("SLACK_MCP_OAUTH_KEYCHAIN_ACCOUNT", "slack-mcp-test-account-that-does-not-exist")
-	t.Setenv("SLACK_MCP_XOXC_TOKEN", "demo")
-	t.Setenv("SLACK_MCP_XOXD_TOKEN", "demo")
-
-	ap, err := New(zap.NewNop())
+	env, _ := testEnvironment()
+	ap, err := startProvider(t, CredentialConfig{OAuthKeychainAccount: "a", XOXC: "xoxc-1", XOXD: "xoxd-1"}, env)
 	require.NoError(t, err, "a dead OAuth login must not take the browser session down with it")
-	defer ap.Close()
 
+	assert.Equal(t, ModeBrowser, ap.Mode())
 	status := ap.OAuthCredentialStatus()
 	assert.Equal(t, "unavailable", status.State)
 	assert.Contains(t, status.Reason, "slack-mcp-auth login --replace")
 }
 
 func TestUnitFailedManagedOAuthStaysFatalWithoutBrowserSession(t *testing.T) {
-	for _, k := range []string{"SLACK_MCP_XOXP_TOKEN", "SLACK_MCP_XOXB_TOKEN", "SLACK_MCP_XOXC_TOKEN", "SLACK_MCP_XOXD_TOKEN", "SLACK_MCP_OAUTH_CLIENT_ID", "SLACK_MCP_BROWSER_KEYCHAIN_ACCOUNT"} {
-		t.Setenv(k, "")
+	env, _ := testEnvironment()
+	for name, creds := range map[string]CredentialConfig{
+		"nothing else":        {OAuthKeychainAccount: "a"},
+		"a bot token as well": {OAuthKeychainAccount: "a", XOXB: "xoxb-1", XOXC: "xoxc-1", XOXD: "xoxd-1"},
+	} {
+		_, err := startProvider(t, creds, env)
+		require.ErrorContains(t, err, "load managed OAuth credential", name)
 	}
-	t.Setenv("SLACK_MCP_OAUTH_KEYCHAIN_ACCOUNT", "slack-mcp-test-account-that-does-not-exist")
+}
 
-	_, err := New(zap.NewNop())
-	require.ErrorContains(t, err, "load managed OAuth credential")
+func TestUnitABrowserKeychainFailureDegradesOnlyBesideOAuth(t *testing.T) {
+	env, store := testEnvironment()
+	store.ReadErr = errors.New("locked")
+	creds := CredentialConfig{XOXP: "xoxp-1", XOXC: "xoxc-stale", XOXD: "xoxd-stale", BrowserKeychainAccount: browserAccount}
+	ap, err := startProvider(t, creds, env)
+	require.NoError(t, err)
+	assert.Equal(t, ModeUserOAuthBrowser, ap.Mode())
+	assert.False(t, ap.BrowserFeaturesAvailable(), "the environment's tokens do not stand in for the Keychain item")
+	assert.Contains(t, ap.BrowserDegradedReason(), "access denied or Keychain unavailable")
+
+	creds.XOXP = ""
+	_, err = startProvider(t, creds, env)
+	assert.ErrorContains(t, err, "load browser credential and no OAuth fallback is configured")
+}
+
+func TestUnitTheBrowserSessionAttachesBesideOAuthAtStartup(t *testing.T) {
+	env, store := testEnvironment()
+	putBrowserItem(store, `{"version":1,"xoxc":"xoxc-1","xoxd":"xoxd-1"}`)
+	ap, err := startProvider(t, CredentialConfig{XOXP: "xoxp-1", BrowserKeychainAccount: browserAccount}, env)
+	require.NoError(t, err)
+	assert.True(t, ap.BrowserFeaturesAvailable())
 }
 
 func TestUnitAuthFailureNamesNetworkProblems(t *testing.T) {

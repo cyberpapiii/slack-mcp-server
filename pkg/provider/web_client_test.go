@@ -1,118 +1,56 @@
 package provider
 
 import (
-	"context"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
-	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// rotatingFixture stands up two Slack endpoints and a client pointed at the
-// first, so a test can swap the client the way managed OAuth rotation does and
-// then assert which endpoint the next call reached.
-type rotatingFixture struct {
-	client   *MCPSlackClient
-	provider *ApiProvider
-	oldCalls *int
-	newCalls *int
-	rotate   func()
-}
+// Everything built from the provider before a managed OAuth rotation must send
+// its next call through the client built after it.
+func TestUnitServicesFollowClientRotation(t *testing.T) {
+	for name, tt := range map[string]struct {
+		body string
+		// build stores what a handler stores at construction and returns its call.
+		build func(*ApiProvider) func() error
+	}{
+		"scheduled": {`{"ok":true,"scheduled_messages":[]}`, func(ap *ApiProvider) func() error {
+			service := ap.WebAPI()
+			return func() error {
+				_, err := service.ListScheduled(t.Context(), ScheduledListRequest{ChannelID: "C1"})
+				return err
+			}
+		}},
+		"channel mutations": {`{"ok":true,"channel":{"id":"C1","name":"renamed"}}`, func(ap *ApiProvider) func() error {
+			service := ap.ChannelMutations()
+			return func() error { _, err := service.PrepareArchive(t.Context(), "C1"); return err }
+		}},
+		"message files": {`{"ok":true,"channel":"C1","ts":"1.000001"}`, func(ap *ApiProvider) func() error {
+			service := ap.MessageFiles()
+			return func() error { _, err := service.Update(t.Context(), "C1", "1.000001", "updated"); return err }
+		}},
+		"people and channels": {`{"ok":true,"emoji":{"party":"https://example.com/party.png"}}`, func(ap *ApiProvider) func() error {
+			service := ap.PeopleChannels()
+			return func() error { _, err := service.ListEmoji(t.Context(), "", 0, 10); return err }
+		}},
+		"usergroups": {`{"ok":true,"usergroups":[]}`, func(ap *ApiProvider) func() error {
+			service := ap.WebAPI()
+			return func() error { _, err := service.GetUserGroupsContext(t.Context()); return err }
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			before, after := alwaysAnswer(tt.body), alwaysAnswer(tt.body)
+			ap := before.provider(ModeUserOAuth)
+			call := tt.build(ap)
 
-func newRotatingFixture(t *testing.T, body string) *rotatingFixture {
-	t.Helper()
-	oldCalls, newCalls := 0, 0
-	oldServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		oldCalls++
-		_, _ = w.Write([]byte(body))
-	}))
-	t.Cleanup(oldServer.Close)
-	newServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		newCalls++
-		_, _ = w.Write([]byte(body))
-	}))
-	t.Cleanup(newServer.Close)
+			ap.client.oauthClientMu.Lock()
+			ap.client.slackClient = after.web("xoxp-rotated")
+			ap.client.oauthClientMu.Unlock()
 
-	provider := &ApiProvider{client: MCPSlackClient{slackClient: slack.New("old", slack.OptionAPIURL(oldServer.URL+"/"))}}
-	client := &provider.client
-	return &rotatingFixture{
-		client:   client,
-		provider: provider,
-		oldCalls: &oldCalls,
-		newCalls: &newCalls,
-		rotate: func() {
-			client.oauthClientMu.Lock()
-			client.slackClient = slack.New("new", slack.OptionAPIURL(newServer.URL+"/"))
-			client.oauthClientMu.Unlock()
-		},
+			require.NoError(t, call())
+			assert.Empty(t, before.recorded(), "the pre-rotation client must not be used after rotation")
+			assert.Len(t, after.recorded(), 1)
+		})
 	}
-}
-
-// assertUsedRotatedClient is the whole point of every case below: a provider
-// built before rotation must send the call to the client built after it.
-func (f *rotatingFixture) assertUsedRotatedClient(t *testing.T) {
-	t.Helper()
-	assert.Zero(t, *f.oldCalls, "the pre-rotation client must not be used after rotation")
-	assert.Equal(t, 1, *f.newCalls, "the call must reach the rotated client")
-}
-
-func TestUnitScheduledFollowsClientRotation(t *testing.T) {
-	f := newRotatingFixture(t, `{"ok":true,"scheduled_messages":[]}`)
-	service := f.provider.WebAPI()
-
-	f.rotate()
-
-	_, err := service.ListScheduled(context.Background(), ScheduledListRequest{ChannelID: "C1"})
-	require.NoError(t, err)
-	f.assertUsedRotatedClient(t)
-}
-
-func TestUnitChannelMutationsProviderFollowsClientRotation(t *testing.T) {
-	f := newRotatingFixture(t, `{"ok":true,"channel":{"id":"C1","name":"renamed"}}`)
-	service := f.provider.ChannelMutations()
-
-	f.rotate()
-
-	_, err := service.PrepareArchive(context.Background(), "C1")
-	require.NoError(t, err)
-	f.assertUsedRotatedClient(t)
-}
-
-func TestUnitMessageFilesProviderFollowsClientRotation(t *testing.T) {
-	f := newRotatingFixture(t, `{"ok":true,"channel":"C1","ts":"1.000001"}`)
-	service := f.provider.MessageFiles()
-
-	f.rotate()
-
-	_, err := service.Update(context.Background(), "C1", "1.000001", "updated")
-	require.NoError(t, err)
-	f.assertUsedRotatedClient(t)
-}
-
-func TestUnitPeopleChannelsProviderFollowsClientRotation(t *testing.T) {
-	f := newRotatingFixture(t, `{"ok":true,"emoji":{"party":"https://example.com/party.png"}}`)
-	service := f.provider.PeopleChannels()
-
-	f.rotate()
-
-	_, err := service.ListEmoji(context.Background(), "", 0, 10)
-	require.NoError(t, err)
-	f.assertUsedRotatedClient(t)
-}
-
-func TestUnitWebAPIFollowsClientRotation(t *testing.T) {
-	f := newRotatingFixture(t, `{"ok":true,"usergroups":[]}`)
-	// A handler that stores the result of WebAPI() at construction, which is what
-	// NewUsergroupsHandler does.
-	stored := f.provider.WebAPI()
-	require.NotNil(t, stored)
-
-	f.rotate()
-
-	_, err := stored.GetUserGroupsContext(context.Background())
-	require.NoError(t, err)
-	f.assertUsedRotatedClient(t)
 }

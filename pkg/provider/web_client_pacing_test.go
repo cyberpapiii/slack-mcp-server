@@ -2,99 +2,96 @@ package provider
 
 import (
 	"context"
+	"maps"
 	"net/http"
-	"net/http/httptest"
-	"sync/atomic"
+	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/limiter"
+	"github.com/korotovsky/slack-mcp-server/pkg/provider/edge"
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/time/rate"
+	"go.uber.org/zap"
 )
 
-// rateLimitedClient answers every Web API call with a 429 and counts them.
-func rateLimitedClient(t *testing.T, pacing limiter.Pacing) (*MCPSlackClient, *atomic.Int32) {
-	t.Helper()
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls.Add(1)
-		w.Header().Set("Retry-After", "0")
-		w.WriteHeader(http.StatusTooManyRequests)
-	}))
-	t.Cleanup(server.Close)
-	return &MCPSlackClient{slackClient: slack.New("xoxp-test", slack.OptionAPIURL(server.URL+"/")), pacing: pacing}, &calls
+// pacedProvider is an Enterprise browser session with the production pacing
+// table, the setup that reaches every read.
+func pacedProvider(fake *fakeSlack) *ApiProvider {
+	ap := fake.provider(ModeBrowser)
+	c := &ap.client
+	c.isEnterprise = true
+	c.pacing = limiter.SlackPacing()
+	c.edgeClient.Store(edge.NewWithInfo(&fakeIdentity, "xoxc-test", fake.http(), zap.NewNop(), c.pacing))
+	return ap
 }
 
-// Callers no longer wrap these reads in their own limiter and retry; the
-// client does, the same way for every caller.
-func TestUnitPacedReadsRetryARateLimit(t *testing.T) {
-	ctx := context.Background()
-	calls := map[string]func(*WebClient, *MCPSlackClient) error{
-		"conversations.replies": func(w *WebClient, _ *MCPSlackClient) error {
-			_, _, _, err := w.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{ChannelID: "C1", Timestamp: "1.2"})
-			return err
-		},
-		"conversations.history": func(w *WebClient, _ *MCPSlackClient) error {
-			_, err := w.GetConversationHistoryContext(ctx, &slack.GetConversationHistoryParameters{ChannelID: "C1"})
-			return err
-		},
-		"search.messages": func(w *WebClient, _ *MCPSlackClient) error {
-			_, _, err := w.SearchContext(ctx, "q", slack.SearchParameters{})
-			return err
-		},
-		"conversations.list": func(_ *WebClient, c *MCPSlackClient) error {
-			_, _, err := c.GetConversationsContext(ctx, &slack.GetConversationsParameters{})
-			return err
-		},
-	}
-	for method, call := range calls {
-		t.Run(method, func(t *testing.T) {
-			client, count := rateLimitedClient(t, nil)
-			err := call(&WebClient{client: client}, client)
-			var limited *slack.RateLimitedError
-			require.ErrorAs(t, err, &limited)
-			assert.Equal(t, int32(1+limiter.Retries), count.Load(), "one attempt plus limiter.Retries")
-		})
-	}
+// Every read the clients issue has a row in the pacing table under the name
+// Slack knows it by. A typo in the table or at a call site, or a missing row,
+// shows up here as a read that gives up on its first rate limit.
+func TestUnitEveryReadHasAPacingRow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempts := map[string]int{}
+		ap := pacedProvider(newFakeSlack(func(call slackCall) *http.Response {
+			attempts[call.Method]++
+			if attempts[call.Method] <= limiter.Retries {
+				return respondRateLimited("1")
+			}
+			return respond(http.StatusOK, `{"ok":true,"mpims":[{"id":"G1"}]}`)
+		}))
+		web, api, ctx := ap.WebAPI(), ap.Slack(), t.Context()
+		for name, read := range map[string]func() error{
+			// Reaches client.userBoot, im.list, search.modules.channels,
+			// client.counts, conversations.genericInfo and conversations.list.
+			"enterprise channel list": func() error {
+				_, _, err := api.GetConversationsContext(ctx, &slack.GetConversationsParameters{})
+				return err
+			},
+			"history": func() error {
+				_, err := web.GetConversationHistoryContext(ctx, &slack.GetConversationHistoryParameters{ChannelID: "C1"})
+				return err
+			},
+			"replies": func() error {
+				_, _, _, err := web.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{ChannelID: "C1", Timestamp: "1.2"})
+				return err
+			},
+			"keyword search":  func() error { _, err := web.SearchContext(ctx, "q", slack.SearchParameters{}); return err },
+			"semantic search": func() error { _, err := web.SearchSemantic(ctx, SemanticSearchRequest{Query: "q"}); return err },
+			"users search":    func() error { _, err := ap.SearchUsers(ctx, "ann", 5); return err },
+			"activity":        func() error { _, err := api.ActivityFeed(ctx, 5); return err },
+			"mute state":      func() error { _, err := api.GetMutedChannels(ctx); return err },
+			"saved":           func() error { _, err := api.SavedList(ctx, "saved", 5, ""); return err },
+			"drafts":          func() error { _, err := ap.Drafts().ListDrafts(ctx, "", 5); return err },
+		} {
+			assert.NoError(t, read(), name)
+		}
+
+		assert.Equal(t, slices.Sorted(maps.Keys(limiter.SlackPacing())), slices.Sorted(maps.Keys(attempts)),
+			"the reads issued and the pacing table name the same methods")
+		for method, n := range attempts {
+			assert.Equal(t, 1+limiter.Retries, n, method)
+		}
+	})
 }
 
-// Each paced read waits on its own method's bucket. A bucket that can never
-// grant a token fails the wait, which proves the read consulted it.
-func TestUnitPacedReadsWaitOnTheirMethodsBucket(t *testing.T) {
-	ctx := context.Background()
-	for method, call := range map[string]func(*WebClient, *MCPSlackClient) error{
-		"conversations.replies": func(w *WebClient, _ *MCPSlackClient) error {
-			_, _, _, err := w.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{ChannelID: "C1", Timestamp: "1.2"})
-			return err
-		},
-		"search.messages": func(w *WebClient, _ *MCPSlackClient) error {
-			_, _, err := w.SearchContext(ctx, "q", slack.SearchParameters{})
-			return err
-		},
-		"conversations.list": func(_ *WebClient, c *MCPSlackClient) error {
-			_, _, err := c.GetConversationsContext(ctx, &slack.GetConversationsParameters{})
+func TestUnitWritesAreNotRetried(t *testing.T) {
+	fake := newFakeSlack(func(slackCall) *http.Response { return respondRateLimited("1") })
+	ap := pacedProvider(fake)
+	api, ctx := ap.Slack(), t.Context()
+	for name, write := range map[string]func() error{
+		"activity.markRead": func() error { return api.ActivityMarkRead(ctx, "thread_v2", "1.2", "k") },
+		"saved.delete":      func() error { return api.SavedDelete(ctx, SavedRef{Type: "message", ID: "C1", Ts: "1.2"}) },
+		"chat.postMessage": func() error {
+			_, _, err := ap.WebAPI().PostMessageContext(ctx, "C1", slack.MsgOptionText("hi", false))
 			return err
 		},
 	} {
-		t.Run(method, func(t *testing.T) {
-			client, count := rateLimitedClient(t, limiter.Pacing{method: limiter.NewLane(rate.NewLimiter(0, 0))})
-			err := call(&WebClient{client: client}, client)
-			require.ErrorContains(t, err, "rate limiter")
-			assert.Zero(t, count.Load(), "the call waits before reaching Slack")
-		})
-	}
-}
-
-// The bucket test above proves each read looks up its own method name; this
-// proves the production table carries a bucket under that same name, so a
-// renamed key cannot silently leave a read unpaced.
-func TestUnitSlackPacingCoversEveryPacedRead(t *testing.T) {
-	pacing := limiter.SlackPacing()
-	for _, method := range []string{"conversations.list", "conversations.replies", "conversations.history", "search.messages", "assistant.search.context"} {
-		assert.NotNil(t, pacing[method], method)
+		before := len(fake.recorded())
+		var limited *slack.RateLimitedError
+		require.ErrorAs(t, write(), &limited, name)
+		assert.Len(t, fake.recorded(), before+1, name)
 	}
 }
 
@@ -102,27 +99,34 @@ func TestUnitSlackPacingCoversEveryPacedRead(t *testing.T) {
 // page waits on the bucket, not just the first, and carries the caller's
 // params.
 func TestUnitEnterpriseMergePacesEveryPage(t *testing.T) {
-	var calls atomic.Int32
-	var types []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		require.NoError(t, r.ParseForm())
-		types = append(types, r.Form.Get("types"))
-		_, _ = w.Write([]byte(`{"ok":true,"channels":[{"id":"C1"}],"response_metadata":{"next_cursor":"more"}}`))
-	}))
-	t.Cleanup(server.Close)
-	client := &MCPSlackClient{
-		slackClient: slack.New("xoxc-test", slack.OptionAPIURL(server.URL+"/")),
-		pacing:      limiter.Pacing{"conversations.list": limiter.NewLane(rate.NewLimiter(0, 1))},
-	}
+	synctest.Test(t, func(t *testing.T) {
+		pages := 0
+		fake := newFakeSlack(func(call slackCall) *http.Response {
+			if call.Method != "conversations.list" {
+				return respond(http.StatusOK, `{"ok":true}`)
+			}
+			pages++
+			cursor := ""
+			if pages < 5 {
+				cursor = "page" + string(rune('0'+pages))
+			}
+			return respond(http.StatusOK, `{"ok":true,"channels":[],"response_metadata":{"next_cursor":"`+cursor+`"}}`)
+		})
+		_, _, err := pacedProvider(fake).Slack().GetConversationsContext(context.Background(), &slack.GetConversationsParameters{Types: []string{"im"}})
+		require.NoError(t, err)
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	params := &slack.GetConversationsParameters{Types: []string{"im"}}
-	_, _, err := mergeStandardConversationPages(nil, params, func(p *slack.GetConversationsParameters) ([]slack.Channel, string, error) {
-		return client.conversationsPage(ctx, p)
+		var at []time.Duration
+		var first time.Time
+		for _, call := range fake.recorded() {
+			if call.Method != "conversations.list" {
+				continue
+			}
+			if first.IsZero() {
+				first = call.At
+			}
+			at = append(at, call.At.Sub(first).Round(time.Millisecond))
+			assert.Equal(t, "im", call.Form.Get("types"))
+		}
+		assert.Equal(t, []time.Duration{0, 0, 0, 3 * time.Second, 6 * time.Second}, at)
 	})
-	require.ErrorContains(t, err, "rate limiter", "the second page waits on the spent bucket")
-	assert.Equal(t, int32(1), calls.Load())
-	assert.Equal(t, []string{"im"}, types)
 }

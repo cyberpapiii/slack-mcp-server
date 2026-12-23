@@ -2,16 +2,14 @@ package provider
 
 import (
 	"context"
-	"errors"
-	"net/http"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/oauthcred"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
 )
 
 // noLock runs fn without the cross-process lock; these tests share no store.
@@ -63,80 +61,47 @@ func (r *hookRefresher) Refresh(context.Context, string) (oauthcred.RefreshResul
 func expiringStore(now time.Time) *memoryStore {
 	return &memoryStore{record: oauthcred.Record{
 		Version: oauthcred.RecordVersion, AccessToken: "old-access", RefreshToken: "old-refresh",
-		ExpiresAt: now.Add(time.Minute), Generation: 7, Scopes: []string{"channels:read"},
+		ExpiresAt: now.Add(2 * time.Minute), Generation: 7, Scopes: []string{"channels:read"},
 	}}
+}
+
+// refreshingProvider is a provider with a refresh between Slack and the store,
+// where it stays until release is closed.
+func refreshingProvider(t *testing.T) (ap *ApiProvider, store *memoryStore, release chan struct{}) {
+	t.Helper()
+	now := time.Now().UTC()
+	store, release = expiringStore(now), make(chan struct{})
+	ap = alwaysAnswer(`{"ok":false,"error":"invalid_auth"}`).provider(ModeUserOAuth)
+	ap.client.oauthManager = oauthcred.NewManager(store, &hookRefresher{now: now, onRefresh: func() { <-release }}, noLock)
+	ap.ctx, ap.cancel = context.WithCancel(t.Context())
+	ap.startManagedOAuth(ap.client.oauthManager, oauthcred.Record{Generation: 7})
+	time.Sleep(time.Minute) // the loop's first tick
+	synctest.Wait()
+	return ap, store, release
 }
 
 // Close waits for a refresh already in flight, so a normal shutdown (Plug
 // disabling the server, SIGTERM on stdio) never exits between Slack's answer
 // and the Keychain write.
 func TestUnitCloseWaitsForAnInFlightOAuthRefresh(t *testing.T) {
-	now := time.Now().UTC()
-	store := expiringStore(now)
-	entered, release := make(chan struct{}), make(chan struct{})
-	refresher := &hookRefresher{now: now, onRefresh: func() {
-		close(entered)
-		<-release
-	}}
-	manager := oauthcred.NewManager(store, refresher, noLock)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	ap := &ApiProvider{client: MCPSlackClient{logger: zap.NewNop(), oauthManager: manager, httpClient: unreachableSlack()}, ctx: ctx, cancel: cancel, logger: zap.NewNop()}
-	client := &ap.client
-
-	go client.refreshManagedOAuthTick(ctx)
-	<-entered
-
-	closed := make(chan struct{})
-	go func() {
+	synctest.Test(t, func(t *testing.T) {
+		ap, store, release := refreshingProvider(t)
+		start := time.Now()
+		time.AfterFunc(9*time.Second, func() { close(release) })
 		ap.Close()
-		close(closed)
-	}()
-	select {
-	case <-closed:
-		t.Fatal("Close returned while a rotation was between Slack and the store")
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(release)
-	select {
-	case <-closed:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Close did not return after the refresh finished")
-	}
-	saved, _ := store.Load(context.Background())
-	require.Equal(t, "rotated-refresh", saved.RefreshToken)
+		assert.Equal(t, 9*time.Second, time.Since(start))
+		saved, err := store.Load(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, "rotated-refresh", saved.RefreshToken)
+	})
 }
 
 func TestUnitCloseDoesNotWaitForeverOnAStuckRefresh(t *testing.T) {
-	now := time.Now().UTC()
-	entered, release := make(chan struct{}), make(chan struct{})
-	defer close(release)
-	manager := oauthcred.NewManager(expiringStore(now), &hookRefresher{now: now, onRefresh: func() {
-		close(entered)
-		<-release
-	}}, noLock)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	client := &MCPSlackClient{logger: zap.NewNop(), oauthManager: manager, httpClient: unreachableSlack()}
-
-	go client.refreshManagedOAuthTick(ctx)
-	<-entered
-	start := time.Now()
-	client.waitForOAuthRefresh(20 * time.Millisecond)
-	assert.Less(t, time.Since(start), time.Second)
-}
-
-// unreachableSlack fails every request, for refreshes whose auth.test is not
-// what the test is about.
-func unreachableSlack() *http.Client {
-	return &http.Client{Transport: oauthRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		return nil, errors.New("no Slack in this test")
-	})}
-}
-
-// oauthRoundTripFunc stubs an http.Client transport.
-type oauthRoundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f oauthRoundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return f(request)
+	synctest.Test(t, func(t *testing.T) {
+		ap, _, release := refreshingProvider(t)
+		defer close(release)
+		start := time.Now()
+		ap.Close()
+		assert.Equal(t, 10*time.Second, time.Since(start))
+	})
 }

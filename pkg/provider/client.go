@@ -19,12 +19,10 @@ import (
 type SlackAPI interface {
 	GetUsersContext(ctx context.Context, options ...slack.GetUsersOption) ([]slack.User, error)
 	GetUsersInfoContext(ctx context.Context, users ...string) (*[]slack.User, error)
-	MarkConversationContext(ctx context.Context, channel, ts string) error
 	LeaveConversationContext(ctx context.Context, channelID string) (bool, error)
 	GetConversationsContext(ctx context.Context, params *slack.GetConversationsParameters) ([]slack.Channel, string, error)
 
 	ClientUserBoot(ctx context.Context) (*edge.ClientUserBootResponse, error)
-	UsersSearch(ctx context.Context, query string, count int) ([]slack.User, error)
 	ClientCounts(ctx context.Context) (UnreadCounts, error)
 	ActivityFeed(ctx context.Context, limit int) ([]ActivityEntry, error)
 	ActivityMarkRead(ctx context.Context, itemType, feedTs, key string) error
@@ -63,10 +61,12 @@ type MCPSlackClient struct {
 	keyword  readGroup[keywordQuery, *slack.SearchMessages]
 	semantic readGroup[string, SemanticSearchPage]
 
-	browserState    atomic.Int32
-	browserReason   atomic.Value
-	browserNotified atomic.Bool
-	browserProbe    browserProbeFunc
+	browserState  atomic.Int32
+	browserReason atomic.Value
+	// notifyDegraded tells the person at the machine the browser session went
+	// dead; nil tells nobody.
+	notifyDegraded  func(reason string, logger *zap.Logger)
+	authTest        authTestFunc
 	oauthClientMu   sync.RWMutex
 	oauthManager    *oauthcred.Manager
 	oauthGeneration atomic.Uint64
@@ -75,7 +75,8 @@ type MCPSlackClient struct {
 	token             atomic.Value
 	oauthRuntimeState atomic.Value
 	// oauthRefreshMu is held for one managed OAuth refresh; Close waits on it.
-	oauthRefreshMu sync.Mutex
+	// oauthRefreshDone closes when the refresh loop ends; nil without one.
+	oauthRefreshDone chan struct{}
 }
 
 func demoAuthResponse() *slack.AuthTestResponse {
@@ -88,7 +89,11 @@ func demoAuthResponse() *slack.AuthTestResponse {
 	}
 }
 
-func authTest(ctx context.Context, authProvider slackcreds.Value, logger *zap.Logger) (*http.Client, *slack.AuthTestResponse, error) {
+// authTestFunc checks credentials with auth.test and returns the HTTP client
+// that carries them.
+type authTestFunc func(ctx context.Context, authProvider slackcreds.Value, logger *zap.Logger) (*http.Client, *slack.AuthTestResponse, error)
+
+func slackAuthTest(ctx context.Context, authProvider slackcreds.Value, logger *zap.Logger) (*http.Client, *slack.AuthTestResponse, error) {
 	httpClient, err := transportpkg.ProvideHTTPClient(authProvider.Cookies(), logger)
 	if err != nil {
 		return nil, nil, err
@@ -119,7 +124,7 @@ func (c *MCPSlackClient) connect(authProvider slackcreds.Value, mode CredentialM
 		httpClient, err = transportpkg.ProvideHTTPClient(authProvider.Cookies(), logger)
 		authResp = demoAuthResponse()
 	} else {
-		httpClient, authResp, err = authTest(context.Background(), authProvider, logger)
+		httpClient, authResp, err = c.authTest(context.Background(), authProvider, logger)
 	}
 	if err != nil {
 		return err
@@ -157,8 +162,4 @@ func (c *MCPSlackClient) GetUsersContext(ctx context.Context, options ...slack.G
 
 func (c *MCPSlackClient) GetUsersInfoContext(ctx context.Context, users ...string) (*[]slack.User, error) {
 	return c.standardSlackClient().GetUsersInfoContext(ctx, users...)
-}
-
-func (c *MCPSlackClient) MarkConversationContext(ctx context.Context, channel, ts string) error {
-	return c.standardSlackClient().MarkConversationContext(ctx, channel, ts)
 }

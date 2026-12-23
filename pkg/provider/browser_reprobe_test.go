@@ -4,12 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
-	"github.com/korotovsky/slack-mcp-server/pkg/oauthcred"
 	"github.com/korotovsky/slack-mcp-server/pkg/slackcreds"
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/assert"
@@ -17,117 +16,77 @@ import (
 	"go.uber.org/zap"
 )
 
-// degradedBrowserClient is an OAuth client whose attached browser session
-// has degraded, with probe as its re-probe.
-func degradedBrowserClient(t *testing.T, probe browserProbeFunc) *MCPSlackClient {
-	t.Helper()
-	origNotifier := browserDegradationNotifier
-	t.Cleanup(func() { browserDegradationNotifier = origNotifier })
-	browserDegradationNotifier = func(string, *zap.Logger) {}
+var envBrowser = browserSource{xoxc: "xoxc-browser", xoxd: "xoxd-browser"}
 
-	c := &MCPSlackClient{
-		authResponse: slack.AuthTestResponse{TeamID: "T1", UserID: "U1"},
-		logger:       zap.NewNop(),
-		mode:         ModeUserOAuthBrowser,
-		browserProbe: probe,
-	}
-	c.initBrowserState()
+// degradedBrowserClient is an OAuth client for user U1 whose attached browser
+// session has degraded; probe answers the re-probe's auth.test.
+func degradedBrowserClient(t *testing.T, probe authTestFunc) *MCPSlackClient {
+	t.Helper()
+	c := alwaysAnswer(`{"ok":true}`).client(ModeUserOAuthBrowser)
+	c.authTest = probe
 	c.degradeBrowserSession(errors.New("invalid_auth"))
 	require.False(t, c.browserFeaturesAvailable())
 	return c
 }
 
-func probeAs(t *testing.T, teamID, userID string) browserProbeFunc {
-	return func(context.Context) (slackcreds.Value, *slack.AuthTestResponse, *http.Client, error) {
-		creds, err := slackcreds.New("xoxc-browser", "")
-		require.NoError(t, err)
-		return creds, &slack.AuthTestResponse{TeamID: teamID, UserID: userID}, http.DefaultClient, nil
-	}
-}
-
 func TestUnitBrowserReprobeRecoversADegradedSession(t *testing.T) {
-	c := degradedBrowserClient(t, probeAs(t, "T1", "U1"))
+	c := degradedBrowserClient(t, authTestAs("T1", "U1"))
 
-	require.NoError(t, c.reprobeBrowser(context.Background()))
+	require.NoError(t, c.reprobeBrowser(t.Context(), envBrowser))
 	assert.True(t, c.browserFeaturesAvailable())
 	assert.Empty(t, c.browserDegradedReason())
-	assert.NotNil(t, c.edgeClient.Load())
 }
 
 func TestUnitBrowserReprobeKeepsTheSessionDegradedWhileTheCredentialFails(t *testing.T) {
-	c := degradedBrowserClient(t, func(context.Context) (slackcreds.Value, *slack.AuthTestResponse, *http.Client, error) {
-		return slackcreds.Value{}, nil, nil, errors.New("invalid_auth")
+	c := degradedBrowserClient(t, func(context.Context, slackcreds.Value, *zap.Logger) (*http.Client, *slack.AuthTestResponse, error) {
+		return nil, nil, errors.New("still dead")
 	})
 
-	assert.Error(t, c.reprobeBrowser(context.Background()))
+	assert.ErrorContains(t, c.reprobeBrowser(t.Context(), envBrowser), "still dead")
 	assert.False(t, c.browserFeaturesAvailable())
 	assert.Equal(t, "invalid_auth", c.browserDegradedReason())
 }
 
 func TestUnitBrowserReprobeRefusesAnotherUsersSession(t *testing.T) {
-	c := degradedBrowserClient(t, probeAs(t, "T1", "U2"))
+	c := degradedBrowserClient(t, authTestAs("T1", "U2"))
 
-	assert.Error(t, c.reprobeBrowser(context.Background()))
+	assert.ErrorContains(t, c.reprobeBrowser(t.Context(), envBrowser), "identity mismatch")
 	assert.False(t, c.browserFeaturesAvailable())
 }
 
-func TestUnitBrowserReprobeLeavesAHealthySessionAlone(t *testing.T) {
-	var probes atomic.Int32
-	c := degradedBrowserClient(t, func(context.Context) (slackcreds.Value, *slack.AuthTestResponse, *http.Client, error) {
-		probes.Add(1)
-		return probeAs(t, "T1", "U1")(context.Background())
-	})
-	require.NoError(t, c.reprobeBrowser(context.Background()))
-	require.NoError(t, c.reprobeBrowser(context.Background()))
-	assert.Equal(t, int32(1), probes.Load(), "only the degraded session is probed")
-}
-
-func TestUnitBrowserDegradationNotifiesAgainAfterRecovery(t *testing.T) {
-	c := degradedBrowserClient(t, probeAs(t, "T1", "U1"))
-	notifies := 0
-	browserDegradationNotifier = func(string, *zap.Logger) { notifies++ }
-
-	require.NoError(t, c.reprobeBrowser(context.Background()))
-	c.degradeBrowserSession(errors.New("token_revoked"))
-	assert.Equal(t, 1, notifies, "a fresh degradation after a recovery is news again")
-	assert.Equal(t, "token_revoked", c.browserDegradedReason())
-}
-
 func TestUnitBrowserReprobeLoopRetriesUntilRecoveredAndStopsOnCancel(t *testing.T) {
-	var probes atomic.Int32
-	c := degradedBrowserClient(t, func(ctx context.Context) (slackcreds.Value, *slack.AuthTestResponse, *http.Client, error) {
-		if probes.Add(1) < 3 {
-			return slackcreds.Value{}, nil, nil, errors.New("invalid_auth")
-		}
-		return probeAs(t, "T1", "U1")(ctx)
-	})
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		c.runBrowserReprobe(ctx, 5*time.Millisecond)
-		close(done)
-	}()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var probes []time.Duration
+		c := degradedBrowserClient(t, func(ctx context.Context, creds slackcreds.Value, logger *zap.Logger) (*http.Client, *slack.AuthTestResponse, error) {
+			probes = append(probes, time.Since(start))
+			if len(probes) < 3 {
+				return nil, nil, errors.New("invalid_auth")
+			}
+			return authTestAs("T1", "U1")(ctx, creds, logger)
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		stopped := false
+		go func() {
+			c.runBrowserReprobe(ctx, envBrowser)
+			stopped = true
+		}()
 
-	assert.Eventually(t, c.browserFeaturesAvailable, time.Second, 5*time.Millisecond)
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("re-probe loop did not stop on cancel")
-	}
-	assert.Equal(t, int32(3), probes.Load(), "probing stops once the session is back")
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		assert.True(t, c.browserFeaturesAvailable())
+		assert.Equal(t, []time.Duration{5 * time.Minute, 10 * time.Minute, 15 * time.Minute}, probes, "a healthy session is not probed")
+
+		cancel()
+		synctest.Wait()
+		assert.True(t, stopped)
+	})
 }
 
-func TestUnitMarkBrowserUnavailableRegistersADegradedSession(t *testing.T) {
-	origNotifier := browserDegradationNotifier
-	t.Cleanup(func() { browserDegradationNotifier = origNotifier })
-	browserDegradationNotifier = func(string, *zap.Logger) {}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	ap := &ApiProvider{client: MCPSlackClient{logger: zap.NewNop(), mode: ModeUserOAuthBrowser}, ctx: ctx, cancel: cancel}
-	ap.client.initBrowserState()
-	ap.startUserOAuth(nil, oauthcred.Record{}, oauthBrowser{loadErr: errors.New("item not found")})
+func TestUnitBrowserThatFailsToLoadRegistersADegradedSession(t *testing.T) {
+	ap := alwaysAnswer(`{"ok":true}`).provider(ModeUserOAuthBrowser)
+	ap.ctx = t.Context()
+	ap.startBrowserBesideOAuth(envBrowser, slackcreds.Value{}, errors.New("item not found"))
 
 	assert.True(t, capability.BrowserSession.Met(ap), "browser tools register and explain the failure")
 	assert.False(t, ap.BrowserFeaturesAvailable())

@@ -2,6 +2,7 @@ package provider
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/slack-go/slack"
 )
@@ -13,7 +14,6 @@ var (
 	ErrChannelsNotReady          = errors.New("channels cache is not ready yet, sync process is still running... please wait")
 	ErrRefreshRateLimited        = errors.New("refresh skipped due to rate limiting")
 	ErrBrowserSessionUnavailable = errors.New("browser-session Slack auth is unavailable; refresh browser tokens to restore browser-only Slack tools")
-	ErrUserOAuthRequired         = errors.New("this personal Slack action requires user OAuth")
 	ErrInvalidPaginationCursor   = errors.New("invalid pagination cursor")
 
 	// ErrOutcomeUnknown marks a write whose result Slack did not report: it
@@ -36,9 +36,16 @@ var (
 // timestamp: Slack's own code, which handler.TypeError maps to not_found.
 var errMessageNotFound = slack.SlackErrorResponse{Err: "message_not_found"}
 
-// IsMessageNotFound reports whether err says there is no message at the
-// timestamp asked for.
 func IsMessageNotFound(err error) bool {
 	var slackErr slack.SlackErrorResponse
 	return errors.As(err, &slackErr) && slackErr.Err == errMessageNotFound.Err
+}
+
+// wrapSlack names the operation that failed, keeping the Slack error
+// underneath for the handler's error mapping.
+func wrapSlack(operation string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("Slack %s failed: %w", operation, err)
 }

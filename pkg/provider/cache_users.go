@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/korotovsky/slack-mcp-server/pkg/provider/edge"
 	"github.com/slack-go/slack"
 	"go.uber.org/zap"
 )
@@ -280,8 +281,8 @@ func (ap *ApiProvider) SearchUsers(ctx context.Context, query string, limit int)
 		return ap.fetchUsersInfo(ctx, query)
 	}
 
-	return preferBrowser(&ap.client,
-		func() ([]slack.User, error) { return ap.api.UsersSearch(ctx, query, limit) },
+	return preferBrowser(&ap.client, "users/search",
+		func(session *edge.Client) ([]slack.User, error) { return session.UsersSearch(ctx, query, limit) },
 		func() ([]slack.User, error) { return ap.searchUsersInCache(query, limit) })
 }
 

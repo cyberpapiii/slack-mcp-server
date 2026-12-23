@@ -54,8 +54,8 @@ func (c CredentialConfig) oauthStatus() OAuthCredentialStatus {
 	return status
 }
 
-func loadManagedOAuth(ctx context.Context, creds CredentialConfig, logger *zap.Logger) (*oauthcred.Manager, oauthcred.Record, error) {
-	store, err := oauthcred.NewKeychainStore(creds.OAuthKeychainAccount)
+func loadManagedOAuth(ctx context.Context, creds CredentialConfig, openStore func(account string) (oauthcred.Store, error), logger *zap.Logger) (*oauthcred.Manager, oauthcred.Record, error) {
+	store, err := openStore(creds.OAuthKeychainAccount)
 	if err != nil {
 		return nil, oauthcred.Record{}, err
 	}
@@ -108,7 +108,7 @@ func (ap *ApiProvider) startManagedOAuth(manager *oauthcred.Manager, record oaut
 	ap.oauthScopes = record.Scopes
 	client.oauthGeneration.Store(record.Generation)
 	client.oauthRuntimeState.Store(OAuthStateLive)
-	go client.runManagedOAuthRefresh(ap.ctx)
+	client.startManagedOAuthRefresh(ap.ctx)
 }
 
 // managedSlackClient builds a Web API client for a rotated token. Rotated
@@ -145,6 +145,14 @@ func (c *MCPSlackClient) refreshManagedOAuthOnce(ctx context.Context) error {
 	return nil
 }
 
+func (c *MCPSlackClient) startManagedOAuthRefresh(ctx context.Context) {
+	c.oauthRefreshDone = make(chan struct{})
+	go func() {
+		defer close(c.oauthRefreshDone)
+		c.runManagedOAuthRefresh(ctx)
+	}()
+}
+
 func (c *MCPSlackClient) runManagedOAuthRefresh(ctx context.Context) {
 	timer := time.NewTimer(time.Minute)
 	defer timer.Stop()
@@ -167,8 +175,6 @@ func (c *MCPSlackClient) runManagedOAuthRefresh(ctx context.Context) {
 const oauthShutdownGrace = 10 * time.Second
 
 func (c *MCPSlackClient) refreshManagedOAuthTick(ctx context.Context) error {
-	c.oauthRefreshMu.Lock()
-	defer c.oauthRefreshMu.Unlock()
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -177,23 +183,21 @@ func (c *MCPSlackClient) refreshManagedOAuthTick(ctx context.Context) error {
 	return c.refreshManagedOAuthOnce(refreshCtx)
 }
 
-// waitForOAuthRefresh blocks until a refresh in flight finishes, or the grace
-// period ends. Exiting between Slack's answer and the Keychain write would
-// lose the rotated refresh token and force a new login.
-func (c *MCPSlackClient) waitForOAuthRefresh(grace time.Duration) {
-	done := make(chan struct{})
-	go func() {
-		c.oauthRefreshMu.Lock()
-		c.oauthRefreshMu.Unlock()
-		close(done)
-	}()
-	timer := time.NewTimer(grace)
+// waitForOAuthRefresh blocks until the refresh loop has ended, and with it any
+// refresh in flight, or the grace period runs out. Its context must already be
+// cancelled. Exiting between Slack's answer and the Keychain write would lose
+// the rotated refresh token and force a new login.
+func (c *MCPSlackClient) waitForOAuthRefresh() {
+	if c.oauthRefreshDone == nil {
+		return
+	}
+	timer := time.NewTimer(oauthShutdownGrace)
 	defer timer.Stop()
 	select {
-	case <-done:
+	case <-c.oauthRefreshDone:
 	case <-timer.C:
 		c.logger.Warn("Shutting down with an OAuth refresh still running; if the next start fails to authenticate, run slack-mcp-auth status",
-			zap.Duration("waited", grace))
+			zap.Duration("waited", oauthShutdownGrace))
 	}
 }
 

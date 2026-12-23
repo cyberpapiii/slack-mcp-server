@@ -155,7 +155,6 @@ func TypeError(err error, mutationAttempted bool) error {
 		return typed
 	}
 	for sentinel, code := range map[error]string{
-		provider.ErrUserOAuthRequired:       codeUserOAuthRequired,
 		provider.ErrInvalidPaginationCursor: codeInvalidCursor,
 		provider.ErrChannelMutationGeneral:  codePermissionDenied,
 		provider.ErrChannelMutationShared:   codePermissionDenied,

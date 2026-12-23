@@ -52,7 +52,7 @@ func (ch *ConversationsHandler) ConversationsSearchHandler(ctx context.Context, 
 		Page:          params.page,
 	}
 
-	messagesRes, _, err := ch.api.SearchContext(ctx, params.query, searchParams)
+	messagesRes, err := ch.api.SearchContext(ctx, params.query, searchParams)
 	if err != nil {
 		ch.logger.Debug("Slack SearchContext failed", zap.Error(err))
 		return nil, err

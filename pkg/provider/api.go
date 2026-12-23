@@ -84,13 +84,32 @@ type ProviderIdentity struct {
 	TokenMode    string `json:"token_mode"`
 }
 
+// environment is what New takes from the machine and from Slack at startup.
+// Tests build a provider without either.
+type environment struct {
+	keychain       keychain.Store
+	oauthStore     func(account string) (oauthcred.Store, error)
+	authTest       authTestFunc
+	notifyDegraded func(reason string, logger *zap.Logger)
+}
+
 // New resolves credentials from the environment and authenticates once.
 // Every failure is returned; the caller decides whether it is fatal.
 func New(logger *zap.Logger) (*ApiProvider, error) {
-	creds := CredentialConfigFromEnv()
+	return newFromCredentials(CredentialConfigFromEnv(), environment{
+		keychain: keychain.Platform(),
+		oauthStore: func(account string) (oauthcred.Store, error) {
+			return oauthcred.NewKeychainStore(account)
+		},
+		authTest:       slackAuthTest,
+		notifyDegraded: notifyBrowserDegradation,
+	}, logger)
+}
+
+func newFromCredentials(creds CredentialConfig, env environment, logger *zap.Logger) (*ApiProvider, error) {
 	cache := cacheConfigFromEnv(logger)
-	xoxpToken, xoxbToken, xoxcToken, xoxdToken := creds.XOXP, creds.XOXB, creds.XOXC, creds.XOXD
-	browserAccount := creds.BrowserKeychainAccount
+	xoxpToken := creds.XOXP
+	browser := browserSource{account: creds.BrowserKeychainAccount, xoxc: creds.XOXC, xoxd: creds.XOXD, keychain: env.keychain}
 	var managedManager *oauthcred.Manager
 	var managedRecord oauthcred.Record
 	var oauthLoadErr error
@@ -98,13 +117,15 @@ func New(logger *zap.Logger) (*ApiProvider, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		var managedErr error
 		stop := keychain.WarnWhileWaiting(logger, keychain.PromptAfter, "oauth")
-		managedManager, managedRecord, managedErr = loadManagedOAuth(ctx, creds, logger)
+		managedManager, managedRecord, managedErr = loadManagedOAuth(ctx, creds, env.oauthStore, logger)
 		stop()
 		cancel()
 		switch {
 		case managedErr == nil:
 			xoxpToken = managedRecord.AccessToken
-		case !browserSessionCanServe(xoxbToken, xoxcToken, xoxdToken, browserAccount):
+		// A bot token takes priority over a browser session below, and serving
+		// as the bot instead of the user would be a silent identity change.
+		case creds.XOXB != "" || !browser.configured():
 			return nil, fmt.Errorf("load managed OAuth credential: %w", managedErr)
 		default:
 			managedManager = nil
@@ -112,24 +133,19 @@ func New(logger *zap.Logger) (*ApiProvider, error) {
 			logger.Error("Managed OAuth credential unavailable; running on the browser session without OAuth-only tools. Run slack-mcp-auth login --replace, then restart.", zap.Error(managedErr))
 		}
 	}
-	envXoxc, envXoxd := xoxcToken, xoxdToken
+
+	var browserAuth slackcreds.Value
 	var browserLoadErr error
-	if account := browserAccount; account != "" {
-		oauthFallbackToken := xoxpToken
-		if oauthFallbackToken == "" {
-			oauthFallbackToken = xoxbToken
-		}
+	if browser.configured() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		stop := keychain.WarnWhileWaiting(logger, keychain.PromptAfter, "browser")
-		browserCredentials, loadErr := resolveBrowserStartupCredentials(ctx, account, oauthFallbackToken, xoxcToken, xoxdToken)
+		browserAuth, browserLoadErr = browser.load(ctx)
 		stop()
 		cancel()
-		if loadErr != nil {
-			return nil, fmt.Errorf("load browser credential and no OAuth fallback is configured: %w", loadErr)
-		}
-		xoxcToken, xoxdToken = browserCredentials.xoxc, browserCredentials.xoxd
-		if browserCredentials.degraded != nil {
-			browserLoadErr = browserCredentials.degraded
+		if browserLoadErr != nil {
+			if xoxpToken == "" && creds.XOXB == "" {
+				return nil, fmt.Errorf("load browser credential and no OAuth fallback is configured: %w", browserLoadErr)
+			}
 			logger.Warn("Browser credential unavailable; continuing with OAuth-only Slack tools until it loads", zap.Error(browserLoadErr))
 		}
 	}
@@ -141,24 +157,25 @@ func New(logger *zap.Logger) (*ApiProvider, error) {
 		if err != nil {
 			return nil, fmt.Errorf("create auth provider with XOXP token: %w", err)
 		}
-		browser := oauthBrowser{
-			xoxc: xoxcToken, xoxd: xoxdToken, loadErr: browserLoadErr,
-			account: browserAccount, envXoxc: envXoxc, envXoxd: envXoxd,
-		}
-		ap, err := newProvider(authProvider, creds, cache, browser.configured(), logger)
+		ap, err := newProvider(authProvider, creds, cache, env, browser.configured(), logger)
 		if err != nil {
 			return nil, authFailure("check your Slack tokens", err)
 		}
 		ap.oauthLoadErr = oauthLoadErr
-		ap.startUserOAuth(managedManager, managedRecord, browser)
-		if xoxbToken != "" {
+		if managedManager != nil {
+			ap.startManagedOAuth(managedManager, managedRecord)
+		}
+		if ap.client.mode == ModeUserOAuthBrowser {
+			ap.startBrowserBesideOAuth(browser, browserAuth, browserLoadErr)
+		}
+		if creds.XOXB != "" {
 			logger.Warn("Both SLACK_MCP_XOXP_TOKEN and SLACK_MCP_XOXB_TOKEN are set; using user OAuth token")
 		}
 		return ap, nil
 	}
 
-	if xoxbToken != "" {
-		authProvider, err := slackcreds.New(xoxbToken, "")
+	if creds.XOXB != "" {
+		authProvider, err := slackcreds.New(creds.XOXB, "")
 		if err != nil {
 			return nil, fmt.Errorf("create auth provider with XOXB token: %w", err)
 		}
@@ -168,19 +185,15 @@ func New(logger *zap.Logger) (*ApiProvider, error) {
 			zap.String("token_type", "xoxb"),
 		)
 
-		ap, err := newProvider(authProvider, creds, cache, false, logger)
+		ap, err := newProvider(authProvider, creds, cache, env, false, logger)
 		if err != nil {
 			return nil, authFailure("check your Slack tokens", err)
 		}
 		return ap, nil
 	}
 
-	if xoxcToken != "" && xoxdToken != "" {
-		authProvider, err := slackcreds.New(xoxcToken, xoxdToken)
-		if err != nil {
-			return nil, fmt.Errorf("create auth provider with XOXC/XOXD tokens: %w", err)
-		}
-		ap, err := newProvider(authProvider, creds, cache, true, logger)
+	if browser.configured() {
+		ap, err := newProvider(browserAuth, creds, cache, env, true, logger)
 		if err != nil {
 			if oauthLoadErr != nil {
 				err = errors.Join(err, oauthLoadErr)
@@ -194,13 +207,6 @@ func New(logger *zap.Logger) (*ApiProvider, error) {
 	return nil, errors.New("authentication required: Either SLACK_MCP_XOXP_TOKEN, SLACK_MCP_XOXB_TOKEN, or both SLACK_MCP_XOXC_TOKEN and SLACK_MCP_XOXD_TOKEN must be provided")
 }
 
-// browserSessionCanServe reports whether the server has a working path without
-// managed OAuth. A bot token takes priority over a browser session in New, and
-// serving as the bot instead of the user would be a silent identity change.
-func browserSessionCanServe(xoxb, xoxc, xoxd, browserAccount string) bool {
-	return xoxb == "" && ((xoxc != "" && xoxd != "") || browserAccount != "")
-}
-
 // authFailure keeps a network failure from reading as rejected credentials.
 // Slack never saw the token when the request did not complete.
 func authFailure(rejected string, err error) error {
@@ -211,47 +217,28 @@ func authFailure(rejected string, err error) error {
 	return fmt.Errorf("authentication failed: %s: %w", rejected, err)
 }
 
-// oauthBrowser is the browser session configured beside a user OAuth token:
-// the loaded tokens, or why they failed to load, and where the re-probe
-// reloads them from.
-type oauthBrowser struct {
-	xoxc, xoxd       string
-	loadErr          error
-	account          string
-	envXoxc, envXoxd string
-}
-
-func (b oauthBrowser) configured() bool {
-	return (b.xoxc != "" && b.xoxd != "") || b.loadErr != nil
-}
-
-// startUserOAuth starts what runs beside a user OAuth client. The browser
-// re-probe starts last because it only acts on a session the attach step left
-// degraded.
-func (ap *ApiProvider) startUserOAuth(managed *oauthcred.Manager, record oauthcred.Record, browser oauthBrowser) {
+// startBrowserBesideOAuth attaches the browser session loaded at startup.
+// Failing to load or attach it leaves the session degraded, not the server
+// down: the browser tools register and say why they fail, and the re-probe
+// attaches the session once its credential works.
+func (ap *ApiProvider) startBrowserBesideOAuth(source browserSource, browserAuth slackcreds.Value, loadErr error) {
 	client := &ap.client
-	if managed != nil {
-		ap.startManagedOAuth(managed, record)
+	if loadErr != nil {
+		client.degradeBrowserSession(fmt.Errorf("load browser credential: %w", loadErr))
+	} else if err := client.attachBrowser(context.Background(), browserAuth); err != nil {
+		client.degradeBrowserSession(fmt.Errorf("attach browser session: %w", err))
 	}
-	if client.mode != ModeUserOAuthBrowser {
-		return
-	}
-	if browser.loadErr != nil {
-		// The browser tools still register and say why they fail, and the
-		// re-probe attaches the session once the credential loads.
-		client.degradeBrowserSession(fmt.Errorf("load browser credential: %w", browser.loadErr))
-	} else {
-		client.attachBrowser(browser.xoxc, browser.xoxd)
-	}
-	ap.startBrowserReprobe(client, browser.account, browser.envXoxc, browser.envXoxd)
+	go client.runBrowserReprobe(ap.ctx, source)
 }
 
-func newProvider(authProvider slackcreds.Value, creds CredentialConfig, cache cacheConfig, browserConfigured bool, logger *zap.Logger) (*ApiProvider, error) {
+func newProvider(authProvider slackcreds.Value, creds CredentialConfig, cache cacheConfig, env environment, browserConfigured bool, logger *zap.Logger) (*ApiProvider, error) {
 	mode := credentialModeFor(authProvider.SlackToken(), browserConfigured)
 	if creds.Demo() {
 		mode = ModeDemo
 	}
 	ap := &ApiProvider{creds: creds, logger: logger}
+	ap.client.authTest = env.authTest
+	ap.client.notifyDegraded = env.notifyDegraded
 	if err := ap.client.connect(authProvider, mode, logger); err != nil {
 		return nil, err
 	}
@@ -289,7 +276,7 @@ func (ap *ApiProvider) Close() {
 	if ap.cancel != nil {
 		ap.cancel()
 	}
-	ap.client.waitForOAuthRefresh(oauthShutdownGrace)
+	ap.client.waitForOAuthRefresh()
 }
 
 func (ap *ApiProvider) IsReady() (bool, error) {

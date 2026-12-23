@@ -54,7 +54,7 @@ func TestSavedWalkBounds(t *testing.T) {
 
 type compactSearchFake struct{ fakeSlack }
 
-func (*compactSearchFake) SearchContext(context.Context, string, slack.SearchParameters) (*slack.SearchMessages, *slack.SearchFiles, error) {
+func (*compactSearchFake) SearchContext(context.Context, string, slack.SearchParameters) (*slack.SearchMessages, error) {
 	var page slack.SearchMessages
 	page.Pagination.Page, page.Pagination.PageCount = 1, 2
 	for i := range 4 {
@@ -66,7 +66,7 @@ func (*compactSearchFake) SearchContext(context.Context, string, slack.SearchPar
 		m.Permalink = "https://example.test/p?thread_ts=1600000000.123456"
 		page.Matches = append(page.Matches, m)
 	}
-	return &page, nil, nil
+	return &page, nil
 }
 
 func TestCompactAndBudgetedResultKeepEveryKey(t *testing.T) {
