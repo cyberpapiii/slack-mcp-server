@@ -35,7 +35,7 @@ func (cl *Client) GetMutedChannels(ctx context.Context) (map[string]bool, error)
 
 	raw, ok := prefsResp.Prefs["all_notifications_prefs"]
 	if !ok {
-		return nil, nil
+		return map[string]bool{}, nil
 	}
 
 	var notifJSON string

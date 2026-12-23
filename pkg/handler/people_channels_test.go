@@ -179,3 +179,12 @@ func TestUnitEmojiCursorRoundTrips(t *testing.T) {
 		assert.Equal(t, "invalid_cursor", typed.Code, bad)
 	}
 }
+
+func TestPeopleHandlerStatusRejectsAnExpirationThatIsNotATime(t *testing.T) {
+	service := &fakePeopleChannelsService{}
+	_, err := newPeopleHandler(service).SetUserStatus(context.Background(), toolRequest(map[string]any{
+		"status_text": "Lunch", "status_emoji": "", "status_expiration": "in an hour",
+	}))
+	assert.EqualError(t, err, "status_expiration must be 0 or a Unix timestamp in whole seconds")
+	assert.Zero(t, service.statusCalls)
+}

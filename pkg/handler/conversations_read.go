@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -60,9 +59,14 @@ type conversationParams struct {
 }
 
 func (h *HistoryHandler) ConversationsGetMessageHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	timestamp := request.GetString("timestamp", "")
-	if timestamp == "" {
-		return nil, invalidArguments("timestamp is required")
+	raw := request.GetString("timestamp", "")
+	many := strings.Contains(raw, ",")
+	timestamp := ""
+	if !many {
+		var err error
+		if timestamp, err = requiredTimestamp(request, "timestamp"); err != nil {
+			return nil, err
+		}
 	}
 	mode, err := h.settings.outputMode(request)
 	if err != nil {
@@ -73,8 +77,8 @@ func (h *HistoryHandler) ConversationsGetMessageHandler(ctx context.Context, req
 		return nil, err
 	}
 
-	if strings.Contains(timestamp, ",") {
-		return h.getMessages(ctx, channel, timestamp, mode)
+	if many {
+		return h.getMessages(ctx, channel, raw, mode)
 	}
 	msg, err := h.messages.message(ctx, channel, timestamp)
 	if err != nil {
@@ -85,8 +89,6 @@ func (h *HistoryHandler) ConversationsGetMessageHandler(ctx context.Context, req
 	return marshalMessagesToCSV(messages, h.messages.render(mode, slackMeta()))
 }
 
-var slackTimestamp = regexp.MustCompile(`^[0-9]{10}\.[0-9]{6}$`)
-
 func (h *HistoryHandler) getMessages(ctx context.Context, channel, raw string, mode text.OutputMode) (*mcp.CallToolResult, error) {
 	timestamps := strings.SplitN(raw, ",", maxMessagesPerFetch+1)
 	if len(timestamps) > maxMessagesPerFetch {
@@ -94,8 +96,8 @@ func (h *HistoryHandler) getMessages(ctx context.Context, channel, raw string, m
 	}
 	for i, ts := range timestamps {
 		timestamps[i] = strings.TrimSpace(ts)
-		if !slackTimestamp.MatchString(timestamps[i]) {
-			return nil, invalidArguments("timestamps must be in format 1234567890.123456")
+		if err := checkTimestamp("every timestamp", timestamps[i]); err != nil {
+			return nil, err
 		}
 	}
 	msgs, errs := fetchInOrder(ctx, len(timestamps), func(ctx context.Context, i int) (slack.Message, error) {
@@ -138,15 +140,14 @@ func (h *HistoryHandler) ConversationsHistoryHandler(ctx context.Context, reques
 }
 
 func (h *HistoryHandler) ConversationsRepliesHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	threadTs, err := requiredTimestamp(request, "thread_ts")
+	if err != nil {
+		return nil, err
+	}
 	params, err := h.parseParamsToolConversations(ctx, request)
 	if err != nil {
 		h.logger.Debug("Failed to parse replies params", zap.Error(err))
 		return nil, err
-	}
-	threadTs := request.GetString("thread_ts", "")
-	if threadTs == "" {
-		h.logger.Debug("thread_ts not provided for replies")
-		return nil, invalidArguments("thread_ts must be a string")
 	}
 
 	repliesParams := slack.GetConversationRepliesParameters{
@@ -210,8 +211,10 @@ func (h *HistoryHandler) parseParamsToolConversations(ctx context.Context, reque
 	}
 	since, before := request.GetString("since_ts", ""), request.GetString("before_ts", "")
 	for _, key := range []string{"since_ts", "before_ts"} {
-		if _, provided := request.GetArguments()[key]; provided && !slackTimestamp.MatchString(request.GetString(key, "")) {
-			return nil, invalidArguments(key + " must be a Slack timestamp string in format 1234567890.123456")
+		if _, provided := request.GetArguments()[key]; provided {
+			if err := checkTimestamp(key, request.GetString(key, "")); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if since != "" || before != "" {

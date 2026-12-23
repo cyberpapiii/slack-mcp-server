@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
@@ -76,6 +79,60 @@ func presentString(request mcp.CallToolRequest, name string) (string, error) {
 		return "", invalidArguments(name + " must be a string")
 	}
 	return text, nil
+}
+
+// slackTimestamp is the form of a message's ts, which is also its ID. The fixed
+// width lets two timestamps be ordered by comparing the strings.
+var slackTimestamp = regexp.MustCompile(`^[0-9]{10}\.[0-9]{6}$`)
+
+func checkTimestamp(name, value string) error {
+	if !slackTimestamp.MatchString(value) {
+		return invalidArguments(name + " must be a Slack timestamp in format 1234567890.123456")
+	}
+	return nil
+}
+
+func requiredTimestamp(request mcp.CallToolRequest, name string) (string, error) {
+	value := strings.TrimSpace(request.GetString(name, ""))
+	if value == "" {
+		return "", invalidArguments(name + " is required")
+	}
+	return value, checkTimestamp(name, value)
+}
+
+// optionalTimestamp reads a timestamp argument that may be missing or empty.
+func optionalTimestamp(request mcp.CallToolRequest, name string) (string, error) {
+	value := strings.TrimSpace(request.GetString(name, ""))
+	if value == "" {
+		return "", nil
+	}
+	return value, checkTimestamp(name, value)
+}
+
+// unixSeconds reads an optional Unix time. Slack clears the stored time on 0,
+// so anything that is not a whole number is refused rather than read as 0.
+func unixSeconds(request mcp.CallToolRequest, name string) (seconds int64, provided bool, err error) {
+	raw, provided := request.GetArguments()[name]
+	if !provided || raw == nil {
+		return 0, false, nil
+	}
+	ok := false
+	switch value := raw.(type) {
+	case float64:
+		if ok = value == math.Trunc(value) && math.Abs(value) <= math.MaxUint32; ok {
+			seconds = int64(value)
+		}
+	case int:
+		seconds, ok = int64(value), true
+	case string:
+		seconds, err = strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		ok = err == nil
+	}
+	// Past MaxUint32 (the year 2106) the value is milliseconds.
+	if !ok || seconds < 0 || seconds > math.MaxUint32 {
+		return 0, true, invalidArguments(name + " must be 0 or a Unix timestamp in whole seconds")
+	}
+	return seconds, true, nil
 }
 
 // parseChoices reads raw, the comma-separated argument name, whose values

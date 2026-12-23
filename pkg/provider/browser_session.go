@@ -297,38 +297,49 @@ func (c *MCPSlackClient) ActivityMarkRead(ctx context.Context, itemType, feedTs,
 }
 
 // GetMutedChannels reads mute state, which only the browser session's
-// users.prefs.get has. Without a preferred browser session it reports nothing
-// muted rather than an error, so OAuth reads go on without mute info.
+// users.prefs.get has. Without a preferred browser session it returns nil,
+// "unknown", rather than an error, so OAuth reads go on without mute info.
 func (c *MCPSlackClient) GetMutedChannels(ctx context.Context) (map[string]bool, error) {
 	if !c.prefersBrowser() {
-		return map[string]bool{}, nil
+		return nil, nil
 	}
 	return browserCall(c, "users.prefs.get", func(session *edge.Client) (map[string]bool, error) {
 		return session.GetMutedChannels(ctx)
 	})
 }
 
-func (c *MCPSlackClient) GetStarredChannelIDs(ctx context.Context, limit int) ([]string, error) {
+func (c *MCPSlackClient) GetStarredChannelIDs(ctx context.Context) ([]string, error) {
 	return preferBrowser(c, "client.userBoot",
 		func(session *edge.Client) ([]string, error) { return bootStarredChannelIDs(ctx, session) },
-		func() ([]string, error) { return c.starredChannelIDs(ctx, limit) })
+		func() ([]string, error) { return c.starredChannelIDs(ctx) })
 }
 
-func (c *MCPSlackClient) starredChannelIDs(ctx context.Context, limit int) ([]string, error) {
-	items, _, err := c.standardSlackClient().ListStarsContext(ctx, slack.StarsParameters{Limit: limit})
-	if err != nil {
-		return nil, err
-	}
+// starredPageSize is the most items one stars.list page is asked for.
+const starredPageSize = 1000
+
+// starredChannelIDs walks every page: stars.list mixes channels with starred
+// messages and files, so a page can hold few channels or none.
+func (c *MCPSlackClient) starredChannelIDs(ctx context.Context) ([]string, error) {
 	var channelIDs []string
-	for _, item := range items {
-		switch item.Type {
-		case slack.TYPE_CHANNEL, slack.TYPE_IM, slack.TYPE_GROUP:
-			if item.Channel != "" {
-				channelIDs = append(channelIDs, item.Channel)
+	params := slack.StarsParameters{Limit: starredPageSize}
+	for {
+		items, next, err := c.standardSlackClient().ListStarsContext(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			switch item.Type {
+			case slack.TYPE_CHANNEL, slack.TYPE_IM, slack.TYPE_GROUP:
+				if item.Channel != "" {
+					channelIDs = append(channelIDs, item.Channel)
+				}
 			}
 		}
+		if next == "" || next == params.Cursor {
+			return channelIDs, nil
+		}
+		params.Cursor = next
 	}
-	return channelIDs, nil
 }
 
 func bootStarredChannelIDs(ctx context.Context, session *edge.Client) ([]string, error) {

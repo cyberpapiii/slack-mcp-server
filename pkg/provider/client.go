@@ -33,7 +33,7 @@ type SlackAPI interface {
 	SavedDelete(ctx context.Context, ref SavedRef) error
 	SavedClearCompleted(ctx context.Context) error
 
-	GetStarredChannelIDs(ctx context.Context, limit int) ([]string, error)
+	GetStarredChannelIDs(ctx context.Context) ([]string, error)
 }
 
 // MCPSlackClient is the server's Slack session: the Web API client for the

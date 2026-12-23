@@ -20,6 +20,8 @@ func TestUnitParseFlexibleDate(t *testing.T) {
 	now := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
 	for _, tt := range []struct{ input, want string }{
 		{"2025-07-15", "2025-07-15"},
+		{"July", "2025-07-01"},
+		{"jan", "2026-01-01"},
 		{"2025/07/15", "2025-07-15"},
 		{"July 2025", "2025-07-01"},
 		{"2025 July", "2025-07-01"},
@@ -55,13 +57,13 @@ func TestUnitParseFlexibleDate(t *testing.T) {
 		{"February 29, 2024", "2024-02-29"},
 	} {
 		t.Run(tt.input, func(t *testing.T) {
-			_, got, err := parseFlexibleDate(tt.input, now)
+			got, _, err := parseFlexibleDate(tt.input, now)
 			if tt.want == "" {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.want, got.Format(time.DateOnly))
 		})
 	}
 }
@@ -115,6 +117,21 @@ func TestUnitBuildDateFiltersUnit(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name:   "During a month covers all of it",
+			during: "July 2025",
+			want:   map[string]string{"after": "2025-06-30", "before": "2025-08-01"},
+		},
+		{
+			name:   "During a bare month is its most recent one",
+			during: "December",
+			want:   map[string]string{"after": "2025-11-30", "before": "2026-01-01"},
+		},
+		{
+			name: "Today is the server's own day, not UTC's",
+			on:   "today",
+			want: map[string]string{"on": "2026-01-01"},
+		},
+		{
 			name:    "Error: on with other filters",
 			before:  "2025-12-01",
 			after:   "",
@@ -163,7 +180,7 @@ func TestUnitBuildDateFiltersUnit(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := buildDateFilters(tt.before, tt.after, tt.on, tt.during)
+			got, err := buildDateFilters(tt.before, tt.after, tt.on, tt.during, time.Date(2026, 1, 1, 23, 0, 0, 0, time.FixedZone("west", -8*3600)))
 			if (err != nil) != tt.wantErr {
 				t.Errorf("buildDateFilters() error = %v, wantErr %v", err, tt.wantErr)
 				return

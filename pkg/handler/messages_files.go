@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -35,8 +34,6 @@ var (
 func mebibytes(n int) string { return strconv.Itoa(n>>20) + " MiB" }
 
 var scheduleWindow = fmt.Sprintf("between %d seconds and %d days in the future", minScheduleLeadSeconds, maxScheduleLeadDays)
-
-var slackTimestampPattern = regexp.MustCompile(`^[0-9]+\.[0-9]{6}$`)
 
 type MessageFilesService interface {
 	Upload(context.Context, provider.FileUploadRequest) (provider.UploadedFile, error)
@@ -88,9 +85,12 @@ func (h *MessageFilesHandler) FilesUpload(ctx context.Context, request mcp.CallT
 		return nil, err
 	}
 	channelID := strings.TrimSpace(request.GetString("channel_id", ""))
-	threadTS := strings.TrimSpace(request.GetString("thread_ts", ""))
-	if threadTS != "" && (channelID == "" || !validSlackTimestamp(threadTS)) {
-		return nil, invalidArguments("thread_ts requires channel_id and must be a Slack timestamp")
+	threadTS, err := optionalTimestamp(request, "thread_ts")
+	if err != nil {
+		return nil, err
+	}
+	if threadTS != "" && channelID == "" {
+		return nil, invalidArguments("thread_ts requires channel_id")
 	}
 	// Sharing into a channel posts a message, so it answers to the same
 	// allowlist as the message lifecycle tools.
@@ -128,9 +128,9 @@ func (h *MessageFilesHandler) MessagesSchedule(ctx context.Context, request mcp.
 	if err != nil || !postAt.After(now.Add(minScheduleLeadSeconds*time.Second)) || postAt.After(now.Add(maxScheduleLeadDays*24*time.Hour)) {
 		return nil, invalidArguments("post_at must be a Unix timestamp or RFC3339 time " + scheduleWindow)
 	}
-	threadTS := strings.TrimSpace(request.GetString("thread_ts", ""))
-	if threadTS != "" && !validSlackTimestamp(threadTS) {
-		return nil, invalidArguments("thread_ts must be a Slack timestamp")
+	threadTS, err := optionalTimestamp(request, "thread_ts")
+	if err != nil {
+		return nil, err
 	}
 	mutation, err := h.service.Schedule(ctx, channelID, text, postAt, threadTS, h.settings.unfurlOptions(text, nil, h.logger)...)
 	if err != nil {
@@ -145,9 +145,9 @@ func (h *MessageFilesHandler) MessagesUpdate(ctx context.Context, request mcp.Ca
 	if err != nil {
 		return nil, err
 	}
-	timestamp := strings.TrimSpace(request.GetString("timestamp", ""))
-	if !validSlackTimestamp(timestamp) {
-		return nil, invalidArguments("timestamp must be a Slack timestamp")
+	timestamp, err := requiredTimestamp(request, "timestamp")
+	if err != nil {
+		return nil, err
 	}
 	if err := h.settings.requireChannel(capability.MessagesUpdate, channelID); err != nil {
 		return nil, err
@@ -171,9 +171,12 @@ type MessageSnapshot struct {
 
 func (h *MessageFilesHandler) MessagesDelete(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	channelID := strings.TrimSpace(request.GetString("channel_id", ""))
-	timestamp := strings.TrimSpace(request.GetString("timestamp", ""))
-	if channelID == "" || !validSlackTimestamp(timestamp) {
-		return nil, invalidArguments("channel_id and valid timestamp are required")
+	if channelID == "" {
+		return nil, invalidArguments("channel_id is required")
+	}
+	timestamp, err := requiredTimestamp(request, "timestamp")
+	if err != nil {
+		return nil, err
 	}
 	prepare, err := approvalAction(request)
 	if err != nil {
@@ -251,8 +254,6 @@ func messageMutationText(request mcp.CallToolRequest) (channelID, text string, e
 func validMessageText(text string, allowEmpty bool) bool {
 	return utf8.ValidString(text) && (allowEmpty || strings.TrimSpace(text) != "") && utf8.RuneCountInString(text) <= maxMessageRunes
 }
-
-func validSlackTimestamp(timestamp string) bool { return slackTimestampPattern.MatchString(timestamp) }
 
 func parsePostAt(value string) (time.Time, error) {
 	value = strings.TrimSpace(value)

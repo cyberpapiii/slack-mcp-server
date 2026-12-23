@@ -22,19 +22,19 @@ func starredClient(boot string) *MCPSlackClient {
 
 func TestUnitStarredChannelsComeFromAHealthyBrowserSessionBesideOAuth(t *testing.T) {
 	c := starredClient(`{"ok":true,"starred":["C_BOOT"]}`)
-	ids, err := c.GetStarredChannelIDs(t.Context(), 10)
+	ids, err := c.GetStarredChannelIDs(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, []string{"C_BOOT"}, ids)
 
 	c.degradeBrowserSession(errors.New("invalid_auth"))
-	ids, err = c.GetStarredChannelIDs(t.Context(), 10)
+	ids, err = c.GetStarredChannelIDs(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, []string{"C_STAR"}, ids, "a degraded session falls back to OAuth")
 }
 
 func TestUnitStarredChannelsFallBackToOAuthWhenTheCallFindsTheSessionDead(t *testing.T) {
 	c := starredClient(`{"ok":false,"error":"invalid_auth"}`)
-	ids, err := c.GetStarredChannelIDs(t.Context(), 10)
+	ids, err := c.GetStarredChannelIDs(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, []string{"C_STAR"}, ids)
 	assert.False(t, c.browserFeaturesAvailable())
@@ -50,7 +50,7 @@ func TestUnitPrefersBrowserByMode(t *testing.T) {
 }
 
 // Mute state is browser-only. Without a preferred session the read answers
-// nothing muted and never reaches Slack.
+// nil, unknown, and never reaches Slack.
 func TestUnitMutedChannelsNeedAPreferredBrowserSession(t *testing.T) {
 	fake := alwaysAnswer(`{"ok":true}`)
 	degraded := fake.client(ModeUserOAuthBrowser)
@@ -58,7 +58,21 @@ func TestUnitMutedChannelsNeedAPreferredBrowserSession(t *testing.T) {
 	for _, c := range []*MCPSlackClient{degraded, fake.client(ModeUserOAuth)} {
 		muted, err := c.GetMutedChannels(t.Context())
 		require.NoError(t, err)
-		assert.Empty(t, muted)
+		assert.Nil(t, muted)
 	}
 	assert.Empty(t, fake.recorded())
+}
+
+// stars.list mixes channels with starred messages, so a page may hold no
+// channel at all.
+func TestUnitStarredChannelsWalkEveryPage(t *testing.T) {
+	c := newFakeSlack(func(call slackCall) *http.Response {
+		if call.Form.Get("cursor") == "" {
+			return respond(http.StatusOK, `{"ok":true,"items":[{"type":"message","channel":"C_MSG"}],"response_metadata":{"next_cursor":"p2"}}`)
+		}
+		return respond(http.StatusOK, `{"ok":true,"items":[{"type":"channel","channel":"C_STAR"}]}`)
+	}).client(ModeUserOAuth)
+	ids, err := c.GetStarredChannelIDs(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []string{"C_STAR"}, ids)
 }

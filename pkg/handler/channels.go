@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/gocarina/gocsv"
@@ -27,7 +28,7 @@ type Channel struct {
 type ChannelsAPI interface {
 	Directory() *provider.Directory
 	ChannelsForUser(ctx context.Context, types []string, cursor string, limit int) ([]provider.Channel, string, error)
-	GetStarredChannelIDs(ctx context.Context, limit int) ([]string, error)
+	GetStarredChannelIDs(ctx context.Context) ([]string, error)
 	GetMutedChannels(ctx context.Context) (map[string]bool, error)
 }
 
@@ -184,7 +185,7 @@ type StarredChannel struct {
 	ID          string `csv:"ID"`
 	Name        string `csv:"Name"`
 	ChannelType string `csv:"ChannelType"` // "dm", "group_dm", "internal", "partner"
-	IsMuted     bool   `csv:"IsMuted"`
+	IsMuted     string `csv:"IsMuted"`     // blank when the mute state is unknown
 	MemberCount int    `csv:"MemberCount"`
 }
 
@@ -195,7 +196,7 @@ func (ch *ChannelsHandler) ChannelsStarredHandler(ctx context.Context, request m
 	}
 	limit := pageLimit(request, defaultChannelsLimit, maxStarredLimit)
 
-	starredIDs, err := ch.api.GetStarredChannelIDs(ctx, limit)
+	starredIDs, err := ch.api.GetStarredChannelIDs(ctx)
 	if err != nil {
 		ch.logger.Debug("Failed to get starred channel IDs", zap.Error(err))
 		return nil, fmt.Errorf("failed to get starred channels: %w", err)
@@ -203,19 +204,21 @@ func (ch *ChannelsHandler) ChannelsStarredHandler(ctx context.Context, request m
 
 	ch.logger.Debug("Got starred channel IDs", zap.Int("count", len(starredIDs)))
 
+	meta := slackMeta()
 	mutedChannels, err := ch.api.GetMutedChannels(ctx)
 	if err != nil {
 		ch.logger.Warn("Failed to fetch muted channels, proceeding without mute info", zap.Error(err))
-		mutedChannels = map[string]bool{}
+		meta = SlackResultMeta("", "mute state unavailable; IsMuted is blank")
+		mutedChannels = nil
 	}
 
 	dir := ch.api.Directory()
 
 	var result []StarredChannel
 	for _, id := range starredIDs {
-		sc := StarredChannel{
-			ID:      id,
-			IsMuted: mutedChannels[id],
+		sc := StarredChannel{ID: id}
+		if mutedChannels != nil {
+			sc.IsMuted = strconv.FormatBool(mutedChannels[id])
 		}
 
 		if cached, err := dir.ChannelByRef(id); err == nil {
@@ -239,7 +242,7 @@ func (ch *ChannelsHandler) ChannelsStarredHandler(ctx context.Context, request m
 
 	ch.logger.Debug("Returning starred channels", zap.Int("count", len(result)))
 
-	rendered, err := csvResult("", slackMeta(), &result)
+	rendered, err := csvResult("", meta, &result)
 	if err != nil {
 		ch.logger.Error("Failed to marshal starred channels to CSV", zap.Error(err))
 		return nil, err

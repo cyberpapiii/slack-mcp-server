@@ -90,7 +90,7 @@ func (h *ReactionsHandler) ReactionsGetHandler(ctx context.Context, request mcp.
 	if err != nil {
 		return nil, err
 	}
-	timestamp, err := messageTimestamp(request)
+	timestamp, err := requiredTimestamp(request, "timestamp")
 	if err != nil {
 		return nil, err
 	}
@@ -133,16 +133,8 @@ func (h *ReactionsHandler) writeTarget(ctx context.Context, tool string, request
 	if err := h.settings.requireChannel(tool, channel); err != nil {
 		return "", "", err
 	}
-	timestamp, err := messageTimestamp(request)
+	timestamp, err := requiredTimestamp(request, "timestamp")
 	return channel, timestamp, err
-}
-
-func messageTimestamp(request mcp.CallToolRequest) (string, error) {
-	timestamp := request.GetString("timestamp", "")
-	if timestamp == "" {
-		return "", invalidArguments("timestamp is required")
-	}
-	return timestamp, nil
 }
 
 func (h *ReactionsHandler) Tools() []ToolDef {

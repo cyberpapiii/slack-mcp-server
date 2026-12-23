@@ -166,9 +166,9 @@ func (h *PostingHandler) parseMessageParams(ctx context.Context, request mcp.Cal
 		return nil, err
 	}
 
-	threadTs := request.GetString("thread_ts", "")
-	if threadTs != "" && !validSlackTimestamp(threadTs) {
-		return nil, invalidArguments("thread_ts must be a valid timestamp in format 1234567890.123456")
+	threadTs, err := optionalTimestamp(request, "thread_ts")
+	if err != nil {
+		return nil, err
 	}
 
 	contentType := request.GetString("content_type", "text/markdown")

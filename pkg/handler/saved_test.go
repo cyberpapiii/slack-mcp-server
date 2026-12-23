@@ -102,7 +102,7 @@ func TestUnitUnavailablePlaceholderNamesTheFailure(t *testing.T) {
 
 // Schema documents date_due: 0 to clear a due date; explicit zero must differ from absent key.
 func TestUnitParseSavedUpdateParams(t *testing.T) {
-	message := map[string]any{"channel_id": "C1", "timestamp": "1.0"}
+	message := map[string]any{"channel_id": "C1", "timestamp": "1712345678.000001"}
 	with := func(base map[string]any, extra map[string]any) map[string]any {
 		merged := map[string]any{}
 		for k, v := range base {
@@ -122,37 +122,37 @@ func TestUnitParseSavedUpdateParams(t *testing.T) {
 		{
 			name: "explicit date_due 0 clears the due date",
 			args: with(message, map[string]any{"date_due": 0}),
-			want: provider.SavedUpdate{SavedRef: provider.SavedRef{Type: "message", ID: "C1", Ts: "1.0"}, DateDue: "0"},
+			want: provider.SavedUpdate{SavedRef: provider.SavedRef{Type: "message", ID: "C1", Ts: "1712345678.000001"}, DateDue: "0"},
 		},
 		{
 			name: "explicit date_due 0 as json float clears the due date",
 			args: with(message, map[string]any{"date_due": float64(0)}),
-			want: provider.SavedUpdate{SavedRef: provider.SavedRef{Type: "message", ID: "C1", Ts: "1.0"}, DateDue: "0"},
+			want: provider.SavedUpdate{SavedRef: provider.SavedRef{Type: "message", ID: "C1", Ts: "1712345678.000001"}, DateDue: "0"},
 		},
 		{
 			name: "mark alone is accepted",
 			args: with(message, map[string]any{"mark": "completed"}),
-			want: provider.SavedUpdate{SavedRef: provider.SavedRef{Type: "message", ID: "C1", Ts: "1.0"}, Mark: "completed"},
+			want: provider.SavedUpdate{SavedRef: provider.SavedRef{Type: "message", ID: "C1", Ts: "1712345678.000001"}, Mark: "completed"},
 		},
 		{
 			name: "date_due alone is accepted",
 			args: with(message, map[string]any{"date_due": 1772521200}),
-			want: provider.SavedUpdate{SavedRef: provider.SavedRef{Type: "message", ID: "C1", Ts: "1.0"}, DateDue: "1772521200"},
+			want: provider.SavedUpdate{SavedRef: provider.SavedRef{Type: "message", ID: "C1", Ts: "1712345678.000001"}, DateDue: "1772521200"},
 		},
 		{
 			name: "todo_state alone moves the item",
 			args: with(message, map[string]any{"todo_state": "saved"}),
-			want: provider.SavedUpdate{SavedRef: provider.SavedRef{Type: "message", ID: "C1", Ts: "1.0"}, TodoState: "saved"},
+			want: provider.SavedUpdate{SavedRef: provider.SavedRef{Type: "message", ID: "C1", Ts: "1712345678.000001"}, TodoState: "saved"},
 		},
 		{
 			name: "reopening goes back to To-dos",
 			args: with(message, map[string]any{"mark": "uncompleted"}),
-			want: provider.SavedUpdate{SavedRef: provider.SavedRef{Type: "message", ID: "C1", Ts: "1.0"}, Mark: "uncompleted", TodoState: "to_do"},
+			want: provider.SavedUpdate{SavedRef: provider.SavedRef{Type: "message", ID: "C1", Ts: "1712345678.000001"}, Mark: "uncompleted", TodoState: "to_do"},
 		},
 		{
 			name: "reopening keeps an explicit list",
 			args: with(message, map[string]any{"mark": "uncompleted", "todo_state": "saved"}),
-			want: provider.SavedUpdate{SavedRef: provider.SavedRef{Type: "message", ID: "C1", Ts: "1.0"}, Mark: "uncompleted", TodoState: "saved"},
+			want: provider.SavedUpdate{SavedRef: provider.SavedRef{Type: "message", ID: "C1", Ts: "1712345678.000001"}, Mark: "uncompleted", TodoState: "saved"},
 		},
 		{
 			name: "a custom to-do is addressed by item_id",
@@ -167,7 +167,7 @@ func TestUnitParseSavedUpdateParams(t *testing.T) {
 		{name: "no change is rejected", args: message, wantErr: "at least one of mark, todo_state or date_due"},
 		{name: "unknown mark is rejected", args: with(message, map[string]any{"mark": "done"}), wantErr: "mark must be"},
 		{name: "unknown todo_state is rejected", args: with(message, map[string]any{"todo_state": "later"}), wantErr: "todo_state must be"},
-		{name: "missing channel_id is rejected", args: map[string]any{"timestamp": "1.0", "mark": "completed"}, wantErr: "channel_id and timestamp are required"},
+		{name: "missing channel_id is rejected", args: map[string]any{"timestamp": "1712345678.000001", "mark": "completed"}, wantErr: "channel_id and timestamp are required"},
 		{name: "missing ts is rejected", args: map[string]any{"channel_id": "C1", "mark": "completed"}, wantErr: "channel_id and timestamp are required"},
 		{name: "both target forms are rejected", args: with(message, map[string]any{"item_id": "Sa1", "mark": "completed"}), wantErr: "not both"},
 		{name: "unknown item_id is rejected", args: map[string]any{"item_id": "C1", "mark": "completed"}, wantErr: "not a custom to-do"},
@@ -204,9 +204,9 @@ func TestUnitParseSavedAddParams(t *testing.T) {
 	assert.Equal(t, "1772521200", custom.DateDue)
 	assert.Equal(t, "Call Sam", custom.Text)
 
-	message, err := parse(map[string]any{"channel_id": "C1", "timestamp": "1.0", "todo_state": "saved"})
+	message, err := parse(map[string]any{"channel_id": "C1", "timestamp": "1712345678.000001", "todo_state": "saved"})
 	require.NoError(t, err)
-	assert.Equal(t, provider.SavedAdd{SavedRef: provider.SavedRef{Type: "message", ID: "C1", Ts: "1.0"}, TodoState: "saved"}, message)
+	assert.Equal(t, provider.SavedAdd{SavedRef: provider.SavedRef{Type: "message", ID: "C1", Ts: "1712345678.000001"}, TodoState: "saved"}, message)
 
 	file, err := parse(map[string]any{"file_id": "F1"})
 	require.NoError(t, err)
@@ -216,10 +216,10 @@ func TestUnitParseSavedAddParams(t *testing.T) {
 		{},
 		{"text": "   "},
 		{"channel_id": "C1"},
-		{"timestamp": "1.0"},
+		{"timestamp": "1712345678.000001"},
 		{"text": "x", "file_id": "F1"},
-		{"text": "x", "channel_id": "C1", "timestamp": "1.0"},
-		{"channel_id": "C1", "timestamp": "1.0", "file_id": "F1"},
+		{"text": "x", "channel_id": "C1", "timestamp": "1712345678.000001"},
+		{"channel_id": "C1", "timestamp": "1712345678.000001", "file_id": "F1"},
 	} {
 		_, err := parse(args)
 		assert.ErrorContains(t, err, "exactly one of", "%v", args)
@@ -333,4 +333,33 @@ func TestUnitSavedListCompleteWalkIsNotPartial(t *testing.T) {
 	assert.NotContains(t, out, "#next_cursor:")
 	assert.Contains(t, out, "saved 1.0")
 	assert.Contains(t, out, "saved 2.0")
+}
+
+func TestUnitSavedDateDueThatIsNotATimeDoesNotClearIt(t *testing.T) {
+	_, err := parseSavedUpdateParams(toolRequest(map[string]any{"item_id": "Sa1", "date_due": "tomorrow"}))
+	assert.ErrorContains(t, err, "date_due must be")
+	_, err = parseSavedAddParams(toolRequest(map[string]any{"text": "x", "date_due": "tomorrow"}))
+	assert.ErrorContains(t, err, "date_due must be")
+}
+
+func TestUnitSavedAddTreatsAnEmptyTodoStateAsTheDefault(t *testing.T) {
+	params, err := parseSavedAddParams(toolRequest(map[string]any{"text": "x", "todo_state": ""}))
+	require.NoError(t, err)
+	assert.Equal(t, "to_do", params.TodoState)
+}
+
+func TestUnitSavedListRejectsAnUnknownFilter(t *testing.T) {
+	h := newStubSavedHandler(nil, nil, nil)
+	_, err := h.SavedListHandler(t.Context(), toolRequest(map[string]any{"filter": "in_progress"}))
+	assert.EqualError(t, err, `unsupported filter "in_progress": must be one of saved, todo, completed, archived`)
+}
+
+func TestUnitSavedListShowsASavedActivityMessage(t *testing.T) {
+	const ts = "1712345678.000001"
+	h := newStubSavedHandler([]provider.SavedPage{savedPage("", ts)}, nil, nil)
+	fake := h.api.(*fakeSlack)
+	fake.messages[[2]string{"C1", ts}] = slack.Message{Msg: slack.Msg{Timestamp: ts, SubType: "channel_topic", Text: "set the channel topic"}}
+	result, err := h.SavedListHandler(t.Context(), toolRequest(nil))
+	require.NoError(t, err)
+	assert.Contains(t, ResultText(result), "set the channel topic")
 }

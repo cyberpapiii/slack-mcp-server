@@ -147,9 +147,9 @@ func (h *PeopleChannelsHandler) SetUserStatus(ctx context.Context, request mcp.C
 	if err != nil {
 		return nil, err
 	}
-	expiration := int64(request.GetInt("status_expiration", 0))
-	if expiration < 0 {
-		return nil, invalidArguments("status_expiration must be 0 or a Unix timestamp")
+	expiration, _, err := unixSeconds(request, "status_expiration")
+	if err != nil {
+		return nil, err
 	}
 	profile, err := h.service.SetStatus(ctx, identity.UserID, text, emoji, expiration)
 	if err != nil {

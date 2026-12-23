@@ -139,9 +139,11 @@ func attachmentToFullText(att slack.Attachment) string {
 	parts = appendAttachmentFields(parts, att.Fields)
 
 	if att.Footer != "" {
-		ts, _ := TimestampToIsoRFC3339(string(att.Ts) + ".000000")
-
-		parts = append(parts, fmt.Sprintf("Footer: %s @ %s", att.Footer, ts))
+		footer := "Footer: " + att.Footer
+		if ts, err := TimestampToIsoRFC3339(string(att.Ts) + ".000000"); err == nil {
+			footer += " @ " + ts
+		}
+		parts = append(parts, footer)
 	}
 
 	if blocksText := BlocksToText(att.Blocks); blocksText != "" {
@@ -203,22 +205,13 @@ func FilesToText(files []slack.File) string {
 }
 
 func formatEmailUser(u slack.EmailFileUserInfo) string {
-	addr := strings.ReplaceAll(u.Address, "@", " at ")
-	if u.Name != "" && addr != "" {
-		return u.Name + " - " + addr
-	} else if u.Name != "" {
-		return u.Name
-	} else if addr != "" {
-		return addr
+	if u.Name != "" && u.Address != "" {
+		return u.Name + " - " + u.Address
 	}
-	return ""
+	return u.Name + u.Address
 }
 
 func AttachmentsTo2CSV(msgText string, attachments []slack.Attachment, mode OutputMode) string {
-	if len(attachments) == 0 {
-		return ""
-	}
-
 	var descriptions []string
 	for _, att := range attachments {
 		plainText := attachmentToText(att, mode)
@@ -227,12 +220,11 @@ func AttachmentsTo2CSV(msgText string, attachments []slack.Attachment, mode Outp
 		}
 	}
 
-	prefix := ""
-	if msgText != "" {
-		prefix = ". "
+	joined := strings.Join(descriptions, ", ")
+	if joined == "" || msgText == "" {
+		return joined
 	}
-
-	return prefix + strings.Join(descriptions, ", ")
+	return ". " + joined
 }
 
 func TimestampToIsoRFC3339(slackTS string) (string, error) {

@@ -1,12 +1,14 @@
 package handler
 
 import (
+	"context"
 	"testing"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 )
 
 func TestUnitParseChoicesRejectsUnknownValues(t *testing.T) {
@@ -84,4 +86,59 @@ func TestUnitDecodeArgumentsRejectsUnknownFieldsAsInvalidArguments(t *testing.T)
 	require.ErrorAs(t, err, &typed)
 	assert.Equal(t, "invalid_arguments", typed.Code)
 	assert.Contains(t, typed.Message, "nmae")
+}
+
+func TestUnitUnixSecondsRefusesWhatIsNotATime(t *testing.T) {
+	for _, value := range []any{"tomorrow", "", "2026-01-01", 1.5, -1.0, true, 1772521200000.0} {
+		_, _, err := unixSeconds(toolRequest(map[string]any{"date_due": value}), "date_due")
+		var typed *ToolError
+		require.ErrorAs(t, err, &typed, "%v", value)
+		assert.Equal(t, codeInvalidArguments, typed.Code)
+	}
+	for value, want := range map[any]int64{0.0: 0, "0": 0, 1772521200.0: 1772521200, "1772521200": 1772521200} {
+		got, provided, err := unixSeconds(toolRequest(map[string]any{"date_due": value}), "date_due")
+		require.NoError(t, err, "%v", value)
+		assert.True(t, provided)
+		assert.Equal(t, want, got)
+	}
+	_, provided, err := unixSeconds(toolRequest(map[string]any{}), "date_due")
+	require.NoError(t, err)
+	assert.False(t, provided)
+}
+
+// Every tool that takes a message timestamp refuses a malformed one before it
+// reaches Slack: the handlers here have no API behind them.
+func TestUnitToolsRefuseAMalformedTimestamp(t *testing.T) {
+	pipeline := (&fakeSlack{}).pipeline()
+	history := NewHistoryHandler(nil, pipeline, zap.NewNop(), Settings{})
+	membership := NewMembershipHandler(nil, pipeline, zap.NewNop())
+	reactions := &ReactionsHandler{messages: pipeline}
+	saved := NewSavedHandler(nil, pipeline, zap.NewNop(), Settings{})
+	files := &MessageFilesHandler{logger: zap.NewNop()}
+	drafts := &DraftsHandler{}
+	for name, tc := range map[string]struct {
+		run func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error)
+		arg string
+	}{
+		"conversations_get_message": {history.ConversationsGetMessageHandler, "timestamp"},
+		"conversations_replies":     {history.ConversationsRepliesHandler, "thread_ts"},
+		"conversations_mark":        {membership.ConversationsMarkHandler, "timestamp"},
+		"reactions_get":             {reactions.ReactionsGetHandler, "timestamp"},
+		"pins_add":                  {reactions.PinsAddHandler, "timestamp"},
+		"saved_add":                 {saved.SavedAddHandler, "timestamp"},
+		"saved_update":              {saved.SavedUpdateHandler, "timestamp"},
+		"saved_delete":              {saved.SavedDeleteHandler, "timestamp"},
+		"messages_update":           {files.MessagesUpdate, "timestamp"},
+		"messages_delete":           {files.MessagesDelete, "timestamp"},
+		"drafts_create":             {drafts.Create, "thread_ts"},
+	} {
+		args := map[string]any{"channel_id": "C1234567890", tc.arg: "1712345678"}
+		if name == "messages_update" || name == "drafts_create" {
+			args["text"] = "hi"
+		}
+		_, err := tc.run(t.Context(), toolRequest(args))
+		assert.EqualError(t, err, tc.arg+" must be a Slack timestamp in format 1234567890.123456", name)
+	}
+	_, err := history.ConversationsRepliesHandler(t.Context(), toolRequest(map[string]any{"channel_id": "C1234567890"}))
+	assert.EqualError(t, err, "thread_ts is required")
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
 	"github.com/korotovsky/slack-mcp-server/pkg/provider"
@@ -153,6 +154,7 @@ func (h *SearchHandler) parseParamsToolSearch(ctx context.Context, req mcp.CallT
 		req.GetString("filter_date_after", ""),
 		req.GetString("filter_date_on", ""),
 		req.GetString("filter_date_during", ""),
+		time.Now(),
 	)
 	if err != nil {
 		h.logger.Debug("Invalid date filters", zap.Error(err))
@@ -279,7 +281,7 @@ func (h *SearchHandler) Tools() []ToolDef {
 	return []ToolDef{
 		{Name: capability.ConversationsSearchMessages, Run: h.ConversationsSearchHandler, Options: []mcp.ToolOption{
 			budgetOption(),
-			mcp.WithBoolean("compact", mcp.Description(fmt.Sprintf("Return CSV message keys, user IDs and previews up to %d bytes. Skips name and attachment enrichment.", maxPreviewBytes))),
+			mcp.WithBoolean("compact", mcp.Description(fmt.Sprintf("Return CSV message keys, user IDs and previews up to %d bytes. Skips name and attachment enrichment, and detail has no effect.", maxPreviewBytes))),
 			mcp.WithDescription("Search messages across channels and DMs. All filters are optional. If no filter is set, search_query is required."),
 			mcp.WithString("search_query",
 				mcp.Description("Search query, e.g. 'marketing report'."),
@@ -297,16 +299,16 @@ func (h *SearchHandler) Tools() []ToolDef {
 				mcp.Description("Only messages sent by a specific user, by ID or display name, e.g. 'U1234567890' or '@username'. Omit to search all users."),
 			),
 			mcp.WithString("filter_date_before",
-				mcp.Description("Only messages sent before a date. Accepts 'YYYY-MM-DD' (e.g. '2023-10-01'), 'July', 'Yesterday', or 'Today'."),
+				mcp.Description("Only messages sent before a date. Accepts 'YYYY-MM-DD' (e.g. '2023-10-01'), 'Yesterday', 'Today', or a month ('July', 'July 2025'), which means its first day."),
 			),
 			mcp.WithString("filter_date_after",
-				mcp.Description("Only messages sent after a date. Accepts 'YYYY-MM-DD' (e.g. '2023-10-01'), 'July', 'Yesterday', or 'Today'."),
+				mcp.Description("Only messages sent after a date. Accepts 'YYYY-MM-DD' (e.g. '2023-10-01'), 'Yesterday', 'Today', or a month ('July', 'July 2025'), which means its first day."),
 			),
 			mcp.WithString("filter_date_on",
-				mcp.Description("Only messages sent on a specific date. Accepts 'YYYY-MM-DD' (e.g. '2023-10-01'), 'July', 'Yesterday', or 'Today'."),
+				mcp.Description("Only messages sent on a specific date. Accepts 'YYYY-MM-DD' (e.g. '2023-10-01'), 'Yesterday', 'Today', or a month ('July', 'July 2025'), which means its first day."),
 			),
 			mcp.WithString("filter_date_during",
-				mcp.Description("Only messages sent during a named period, e.g. 'July', 'Yesterday', or 'Today'."),
+				mcp.Description("Only messages sent during a month ('July 2025', or 'July' for the most recent July) or a day ('2023-10-01', 'Yesterday', 'Today')."),
 			),
 			mcp.WithBoolean("filter_threads_only",
 				mcp.Description("If true, return only messages from threads. Default is false."),

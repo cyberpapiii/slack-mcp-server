@@ -74,3 +74,16 @@ func TestDraftDeleteRequiresBoundOneUseApproval(t *testing.T) {
 	assert.True(t, replayed.IsError)
 	assert.Equal(t, "approval_invalid", replayed.StructuredContent.(ToolResult[struct{}]).Error.Code)
 }
+
+func TestUnitDraftWritesRejectUndeclaredFields(t *testing.T) {
+	h := &DraftsHandler{api: &fakeDraftsAPI{}}
+	args := map[string]any{"id": "Dr1", "channel_id": "C1", "text": "hi", "updated_ts": "1712345678.000001"}
+	_, err := h.Update(t.Context(), toolRequest(args))
+	assert.ErrorContains(t, err, `unknown field "updated_ts"`)
+
+	delete(args, "updated_ts")
+	_, err = h.Update(t.Context(), toolRequest(args))
+	require.NoError(t, err)
+	_, err = h.Create(t.Context(), toolRequest(args))
+	assert.ErrorContains(t, err, `unknown field "id"`)
+}

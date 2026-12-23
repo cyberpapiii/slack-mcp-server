@@ -106,7 +106,11 @@ func (h *DraftsHandler) Get(ctx context.Context, request mcp.CallToolRequest) (*
 }
 
 func (h *DraftsHandler) Create(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	draft, err := decodeDraft(request, false)
+	var arguments draftArguments
+	if err := decodeArguments(request, &arguments); err != nil {
+		return nil, err
+	}
+	draft, err := arguments.draft()
 	if err != nil {
 		return nil, err
 	}
@@ -119,10 +123,22 @@ func (h *DraftsHandler) Create(ctx context.Context, request mcp.CallToolRequest)
 }
 
 func (h *DraftsHandler) Update(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	draft, err := decodeDraft(request, true)
+	var arguments struct {
+		ID string `json:"id"`
+		draftArguments
+	}
+	if err := decodeArguments(request, &arguments); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(arguments.ID)
+	if id == "" {
+		return nil, invalidArguments("id is required")
+	}
+	draft, err := arguments.draft()
 	if err != nil {
 		return nil, err
 	}
+	draft.ID = id
 	updated, err := h.api.UpdateDraft(ctx, draft)
 	if err != nil {
 		return nil, err
@@ -162,19 +178,22 @@ func (h *DraftsHandler) Delete(ctx context.Context, request mcp.CallToolRequest)
 	return NewStructuredResult(data, slackMeta(), fallbackJSON(data)), nil
 }
 
-func decodeDraft(request mcp.CallToolRequest, requireID bool) (provider.Draft, error) {
-	var draft provider.Draft
-	if err := decodeArguments(request, &draft); err != nil {
-		return provider.Draft{}, err
-	}
-	draft.ID = strings.TrimSpace(draft.ID)
-	draft.ChannelID = strings.TrimSpace(draft.ChannelID)
-	draft.ThreadTS = strings.TrimSpace(draft.ThreadTS)
-	if requireID && draft.ID == "" {
-		return provider.Draft{}, invalidArguments("id is required")
-	}
+// draftArguments are what drafts_create and drafts_update share.
+type draftArguments struct {
+	ChannelID string `json:"channel_id"`
+	Text      string `json:"text"`
+	ThreadTS  string `json:"thread_ts"`
+}
+
+func (a draftArguments) draft() (provider.Draft, error) {
+	draft := provider.Draft{ChannelID: strings.TrimSpace(a.ChannelID), ThreadTS: strings.TrimSpace(a.ThreadTS), Text: a.Text}
 	if draft.ChannelID == "" || strings.TrimSpace(draft.Text) == "" {
 		return provider.Draft{}, invalidArguments("channel_id and text are required")
+	}
+	if draft.ThreadTS != "" {
+		if err := checkTimestamp("thread_ts", draft.ThreadTS); err != nil {
+			return provider.Draft{}, err
+		}
 	}
 	return draft, nil
 }

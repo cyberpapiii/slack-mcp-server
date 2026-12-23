@@ -35,12 +35,15 @@ func NewMembershipHandler(api MembershipAPI, messages MessagePipeline, logger *z
 }
 
 func (h *MembershipHandler) ConversationsMarkHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	ts, err := optionalTimestamp(request, "timestamp")
+	if err != nil {
+		return nil, err
+	}
 	channel, err := h.messages.requiredChannel(ctx, request)
 	if err != nil {
 		return nil, err
 	}
 
-	ts := request.GetString("timestamp", "")
 	if ts == "" {
 		// No explicit ts: mark the channel read up to its newest message.
 		historyParams := slack.GetConversationHistoryParameters{

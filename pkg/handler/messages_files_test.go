@@ -80,17 +80,17 @@ func TestUnitMessagesScheduleValidatesThenReturnsTypedResult(t *testing.T) {
 }
 
 func TestUnitMessagesDeletePrepareExecuteRevalidatesAndConsumesToken(t *testing.T) {
-	service := &fakeMessageFilesService{message: slack.Message{Msg: slack.Msg{Timestamp: "1.000001", Text: "remove", User: "U1"}}}
+	service := &fakeMessageFilesService{message: slack.Message{Msg: slack.Msg{Timestamp: "1712345678.000001", Text: "remove", User: "U1"}}}
 	handler := newTestMessageFilesHandler(service)
 	prepared, err := served(handler.MessagesDelete(context.Background(), toolRequest(map[string]any{
-		"action": "prepare", "channel_id": "C1", "timestamp": "1.000001",
+		"action": "prepare", "channel_id": "C1", "timestamp": "1712345678.000001",
 	})))
 	require.NoError(t, err)
 	token := prepared.StructuredContent.(ToolResult[MessageMutationData]).Data.ApprovalToken
 
 	service.message.Text = "edited since the preview"
 	changed, err := served(handler.MessagesDelete(context.Background(), toolRequest(map[string]any{
-		"action": "execute", "channel_id": "C1", "timestamp": "1.000001", "approval_token": token,
+		"action": "execute", "channel_id": "C1", "timestamp": "1712345678.000001", "approval_token": token,
 	})))
 	require.NoError(t, err)
 	assert.Equal(t, "approval_invalid", ErrorCode(changed))
@@ -98,19 +98,19 @@ func TestUnitMessagesDeletePrepareExecuteRevalidatesAndConsumesToken(t *testing.
 
 	service.message.Text = "remove"
 	prepared, err = served(handler.MessagesDelete(context.Background(), toolRequest(map[string]any{
-		"action": "prepare", "channel_id": "C1", "timestamp": "1.000001",
+		"action": "prepare", "channel_id": "C1", "timestamp": "1712345678.000001",
 	})))
 	require.NoError(t, err)
 	token = prepared.StructuredContent.(ToolResult[MessageMutationData]).Data.ApprovalToken
 	executed, err := served(handler.MessagesDelete(context.Background(), toolRequest(map[string]any{
-		"action": "execute", "channel_id": "C1", "timestamp": "1.000001", "approval_token": token,
+		"action": "execute", "channel_id": "C1", "timestamp": "1712345678.000001", "approval_token": token,
 	})))
 	require.NoError(t, err)
 	assert.False(t, executed.IsError)
 	assert.Equal(t, 1, service.deleteCalls)
 
 	replayed, err := served(handler.MessagesDelete(context.Background(), toolRequest(map[string]any{
-		"action": "execute", "channel_id": "C1", "timestamp": "1.000001", "approval_token": token,
+		"action": "execute", "channel_id": "C1", "timestamp": "1712345678.000001", "approval_token": token,
 	})))
 	require.NoError(t, err)
 	assert.Equal(t, "approval_invalid", ErrorCode(replayed))
@@ -120,7 +120,7 @@ func TestUnitMessagesDeletePrepareExecuteRevalidatesAndConsumesToken(t *testing.
 func TestUnitMessagesUpdateTimeoutIsOutcomeUnknownAndNeverRetried(t *testing.T) {
 	service := &fakeMessageFilesService{updateErr: context.DeadlineExceeded}
 	result, err := servedWrite(newTestMessageFilesHandler(service).MessagesUpdate(context.Background(), toolRequest(map[string]any{
-		"channel_id": "C1", "timestamp": "1.000001", "text": "changed",
+		"channel_id": "C1", "timestamp": "1712345678.000001", "text": "changed",
 	})))
 	require.NoError(t, err)
 	assert.True(t, result.IsError)

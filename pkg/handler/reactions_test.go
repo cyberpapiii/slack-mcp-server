@@ -39,21 +39,21 @@ func (r *reactionsAPI) RemoveReactionContext(_ context.Context, name string, ite
 func TestReactionsAddAndRemoveAnswerAlike(t *testing.T) {
 	api := &reactionsAPI{}
 	handler := NewReactionsHandler(api, (&fakeSlack{}).pipeline(), envSettings())
-	args := map[string]any{"channel_id": "C1", "timestamp": "1.000001", "emoji": ":wave:"}
+	args := map[string]any{"channel_id": "C1", "timestamp": "1712345678.000001", "emoji": ":wave:"}
 
 	added, err := served(handler.ReactionsAddHandler(context.Background(), toolRequest(args)))
 	require.NoError(t, err)
 	removed, err := served(handler.ReactionsRemoveHandler(context.Background(), toolRequest(args)))
 	require.NoError(t, err)
 
-	assert.Equal(t, []string{"wave@C1/1.000001"}, api.added)
-	assert.Equal(t, []string{"wave@C1/1.000001"}, api.removed)
-	assert.Equal(t, "Successfully added :wave: reaction to message 1.000001 in channel C1", ResultText(added))
+	assert.Equal(t, []string{"wave@C1/1712345678.000001"}, api.added)
+	assert.Equal(t, []string{"wave@C1/1712345678.000001"}, api.removed)
+	assert.Equal(t, "Successfully added :wave: reaction to message 1712345678.000001 in channel C1", ResultText(added))
 	addData := added.StructuredContent.(ToolResult[ActionData]).Data
 	removeData := removed.StructuredContent.(ToolResult[ActionData]).Data
-	assert.Equal(t, &ActionData{Action: "add_reaction", Status: "added", ChannelID: "C1", MessageID: "1.000001"}, addData)
-	assert.Equal(t, &ActionData{Action: "remove_reaction", Status: "removed", ChannelID: "C1", MessageID: "1.000001"}, removeData)
-	assert.Equal(t, "Successfully removed :wave: reaction from message 1.000001 in channel C1", ResultText(removed))
+	assert.Equal(t, &ActionData{Action: "add_reaction", Status: "added", ChannelID: "C1", MessageID: "1712345678.000001"}, addData)
+	assert.Equal(t, &ActionData{Action: "remove_reaction", Status: "removed", ChannelID: "C1", MessageID: "1712345678.000001"}, removeData)
+	assert.Equal(t, "Successfully removed :wave: reaction from message 1712345678.000001 in channel C1", ResultText(removed))
 }
 
 // Pinning is idempotent both ways: Slack's already_pinned and no_pin mean the
@@ -61,16 +61,16 @@ func TestReactionsAddAndRemoveAnswerAlike(t *testing.T) {
 func TestPinsAddAndRemoveAreIdempotent(t *testing.T) {
 	api := &reactionsAPI{pinErr: slack.SlackErrorResponse{Err: "already_pinned"}, unpinErr: slack.SlackErrorResponse{Err: "no_pin"}}
 	handler := NewReactionsHandler(api, (&fakeSlack{}).pipeline(), envSettings())
-	args := map[string]any{"channel_id": "C1", "timestamp": "1.000001"}
+	args := map[string]any{"channel_id": "C1", "timestamp": "1712345678.000001"}
 
 	pinned, err := served(handler.PinsAddHandler(context.Background(), toolRequest(args)))
 	require.NoError(t, err)
 	unpinned, err := served(handler.PinsRemoveHandler(context.Background(), toolRequest(args)))
 	require.NoError(t, err)
 
-	assert.Equal(t, []string{"C1/1.000001"}, api.pinned, "channel is the argument, not the item")
-	assert.Equal(t, []string{"C1/1.000001"}, api.unpinned)
-	assert.Equal(t, &ActionData{Action: "pin", Status: "pinned", ChannelID: "C1", MessageID: "1.000001"}, pinned.StructuredContent.(ToolResult[ActionData]).Data)
+	assert.Equal(t, []string{"C1/1712345678.000001"}, api.pinned, "channel is the argument, not the item")
+	assert.Equal(t, []string{"C1/1712345678.000001"}, api.unpinned)
+	assert.Equal(t, &ActionData{Action: "pin", Status: "pinned", ChannelID: "C1", MessageID: "1712345678.000001"}, pinned.StructuredContent.(ToolResult[ActionData]).Data)
 	assert.Equal(t, "unpinned", unpinned.StructuredContent.(ToolResult[ActionData]).Data.Status)
 
 	api.pinErr = slack.SlackErrorResponse{Err: "message_not_found"}

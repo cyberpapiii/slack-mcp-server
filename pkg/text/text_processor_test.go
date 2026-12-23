@@ -927,7 +927,7 @@ func TestFilesToText(t *testing.T) {
 				},
 				{Filetype: "png", Title: "chart.png"},
 			},
-			want: "Email, From: Alice - alice at example.com, CC: Bob Smith - bob at example.com/carol at example.com, Subject: Team Update",
+			want: "Email, From: Alice - alice@example.com, CC: Bob Smith - bob@example.com/carol@example.com, Subject: Team Update",
 		},
 		{
 			name: "from with name only",
@@ -953,7 +953,7 @@ func TestFilesToText(t *testing.T) {
 					},
 				},
 			},
-			want: "Email, From: noreply at example.com, Subject: Test",
+			want: "Email, From: noreply@example.com, Subject: Test",
 		},
 		{
 			// Covers: Mode-based detection and Title → Subject fallback
@@ -1016,7 +1016,7 @@ func TestFilesToTextProcessTextPipeline(t *testing.T) {
 					},
 				},
 			},
-			want: "Email, From: Ren\u00e9 M\u00fcller - rene at example.com, CC: bob at example.com, Subject: R\u00e9union g\u00e9n\u00e9rale",
+			want: "Email, From: Ren\u00e9 M\u00fcller - rene@example.com, CC: bob@example.com, Subject: R\u00e9union g\u00e9n\u00e9rale",
 		},
 		{
 			name: "punctuation preserved and URL preserved",
@@ -1029,7 +1029,7 @@ func TestFilesToTextProcessTextPipeline(t *testing.T) {
 					},
 				},
 			},
-			want: "Email, From: Billing - billing at example.com, Subject: [Alert] $100 payment - https://example.com/invoice?id=42",
+			want: "Email, From: Billing - billing@example.com, Subject: [Alert] $100 payment - https://example.com/invoice?id=42",
 		},
 	}
 
@@ -1041,5 +1041,19 @@ func TestFilesToTextProcessTextPipeline(t *testing.T) {
 				t.Errorf("ProcessText(FilesToText()) = %q, want %q\n  raw = %q", got, tt.want, raw)
 			}
 		})
+	}
+}
+
+func TestUnitAttachmentsWithNothingToShowAddNothing(t *testing.T) {
+	for _, mode := range []OutputMode{ModeStandard, ModeFull} {
+		if got := AttachmentsTo2CSV("hello", []slack.Attachment{{}}, mode); got != "" {
+			t.Errorf("mode %d: got %q, want nothing", mode, got)
+		}
+	}
+}
+
+func TestUnitAttachmentFooterWithoutATime(t *testing.T) {
+	if got := AttachmentsTo2CSV("", []slack.Attachment{{Footer: "CI"}}, ModeFull); got != "Footer: CI" {
+		t.Errorf("got %q", got)
 	}
 }

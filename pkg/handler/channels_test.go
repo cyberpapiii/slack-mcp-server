@@ -1,12 +1,15 @@
 package handler
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 )
 
 func TestUnitPaginateChannelsInvalidCursor(t *testing.T) {
@@ -103,10 +106,52 @@ func TestUnitChannelsCSVCursorLineAndHeader(t *testing.T) {
 }
 
 func TestUnitStarredChannelsCSVHeader(t *testing.T) {
-	rows := []StarredChannel{{ID: "D01", Name: "@bob", ChannelType: "dm", IsMuted: true, MemberCount: 2}}
+	rows := []StarredChannel{{ID: "D01", Name: "@bob", ChannelType: "dm", IsMuted: "true", MemberCount: 2}}
 
 	result, err := csvResult("", slackMeta(), &rows)
 	require.NoError(t, err)
 	assert.Nil(t, result.StructuredContent)
 	assert.Equal(t, "ID,Name,ChannelType,IsMuted,MemberCount\nD01,@bob,dm,true,2\n", ResultText(result))
+}
+
+type starredAPI struct {
+	ChannelsAPI
+	ids      []string
+	muted    map[string]bool
+	mutedErr error
+}
+
+func (f starredAPI) Directory() *provider.Directory {
+	return provider.NewDirectory(nil, &provider.ChannelsCache{Channels: map[string]provider.Channel{
+		"C1234567890": {ID: "C1234567890", Name: "#one"}, "D1234567890": {ID: "D1234567890", Name: "@bob", IsIM: true},
+	}})
+}
+func (f starredAPI) GetStarredChannelIDs(context.Context) ([]string, error) { return f.ids, nil }
+func (f starredAPI) GetMutedChannels(context.Context) (map[string]bool, error) {
+	return f.muted, f.mutedErr
+}
+
+func TestUnitStarredChannelsLeaveAnUnknownMuteStateBlank(t *testing.T) {
+	run := func(api starredAPI, args map[string]any) string {
+		result, err := NewChannelsHandler(api, zap.NewNop()).ChannelsStarredHandler(t.Context(), toolRequest(args))
+		require.NoError(t, err)
+		return ResultText(result)
+	}
+	ids := []string{"C1234567890", "D1234567890"}
+
+	known := run(starredAPI{ids: ids, muted: map[string]bool{"C1234567890": true}}, nil)
+	assert.Contains(t, known, "C1234567890,#one,internal,true,0")
+	assert.Contains(t, known, "D1234567890,@bob,dm,false,0")
+
+	failed := run(starredAPI{ids: ids, mutedErr: errors.New("boom")}, nil)
+	assert.Contains(t, failed, "#partial: mute state unavailable")
+	assert.Contains(t, failed, "C1234567890,#one,internal,,0")
+
+	unread := run(starredAPI{ids: ids}, nil)
+	assert.NotContains(t, unread, "#partial")
+	assert.Contains(t, unread, "C1234567890,#one,internal,,0", "without a browser session nothing says it is unmuted")
+
+	dms := run(starredAPI{ids: ids}, map[string]any{"channel_types": "dm", "limit": 1})
+	assert.Contains(t, dms, "D1234567890,@bob", "the limit counts rows left after the type filter")
+	assert.NotContains(t, dms, "C1234567890")
 }

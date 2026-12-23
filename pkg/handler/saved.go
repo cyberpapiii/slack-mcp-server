@@ -80,7 +80,10 @@ func NewSavedHandler(api SavedAPI, messages MessagePipeline, logger *zap.Logger,
 }
 
 func (h *SavedHandler) SavedListHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	filter := request.GetString("filter", "saved")
+	filter, err := parseChoice("filter", request.GetString("filter", ""), savedFilters, savedFilters[0])
+	if err != nil {
+		return nil, err
+	}
 	limit := pageLimit(request, defaultSavedLimit, maxSavedItems)
 	includeMessages := request.GetBool("include_messages", true)
 
@@ -221,15 +224,18 @@ func (h *SavedHandler) savedItemMessages(ctx context.Context, item provider.Save
 			zap.Error(err))
 		return placeholder(unavailablePlaceholder(err)), nil
 	}
-	return h.messages.rows(ctx, []slack.Message{msg}, channel, false, mode), nil
+	return h.messages.rows(ctx, []slack.Message{msg}, channel, true, mode), nil
 }
 
 // parseSavedTarget names one existing item: a message by channel and
 // timestamp, a custom to-do (Sa...) or a file (F...) by its item ID.
 func parseSavedTarget(request mcp.CallToolRequest) (provider.SavedRef, error) {
 	channelID := request.GetString("channel_id", "")
-	ts := request.GetString("timestamp", "")
 	itemID := request.GetString("item_id", "")
+	ts, err := optionalTimestamp(request, "timestamp")
+	if err != nil {
+		return provider.SavedRef{}, err
+	}
 	switch {
 	case itemID != "" && (channelID != "" || ts != ""):
 		return provider.SavedRef{}, invalidArguments("pass either channel_id and timestamp, or item_id, not both")
@@ -247,12 +253,16 @@ func parseSavedTarget(request mcp.CallToolRequest) (provider.SavedRef, error) {
 
 // savedDateDue returns the date_due argument as Slack's form value, or "" when it
 // was not passed. 0 clears a due date, so absent and zero must stay distinct.
-func savedDateDue(request mcp.CallToolRequest) string {
-	if _, provided := request.GetArguments()["date_due"]; !provided {
-		return ""
+func savedDateDue(request mcp.CallToolRequest) (string, error) {
+	due, provided, err := unixSeconds(request, "date_due")
+	if err != nil || !provided {
+		return "", err
 	}
-	return strconv.Itoa(request.GetInt("date_due", 0))
+	return strconv.FormatInt(due, 10), nil
 }
+
+// savedFilters are the lists saved.list serves, the default first.
+var savedFilters = []string{"saved", "todo", "completed", "archived"}
 
 var savedTodoStates = []string{"to_do", "saved"}
 
@@ -265,11 +275,15 @@ func parseSavedUpdateParams(request mcp.CallToolRequest) (provider.SavedUpdate, 
 	if err != nil {
 		return provider.SavedUpdate{}, err
 	}
+	dateDue, err := savedDateDue(request)
+	if err != nil {
+		return provider.SavedUpdate{}, err
+	}
 	params := provider.SavedUpdate{
 		SavedRef:  target,
 		Mark:      request.GetString("mark", ""),
 		TodoState: request.GetString("todo_state", ""),
-		DateDue:   savedDateDue(request),
+		DateDue:   dateDue,
 	}
 	if params.Mark != "" && params.Mark != "completed" && params.Mark != "uncompleted" {
 		return provider.SavedUpdate{}, invalidArguments(fmt.Sprintf("mark must be completed or uncompleted, got %q", params.Mark))
@@ -309,10 +323,20 @@ func (h *SavedHandler) SavedUpdateHandler(ctx context.Context, request mcp.CallT
 func parseSavedAddParams(request mcp.CallToolRequest) (provider.SavedAdd, error) {
 	body := strings.TrimSpace(request.GetString("text", ""))
 	channelID := request.GetString("channel_id", "")
-	ts := request.GetString("timestamp", "")
 	fileID := request.GetString("file_id", "")
+	ts, err := optionalTimestamp(request, "timestamp")
+	if err != nil {
+		return provider.SavedAdd{}, err
+	}
+	dateDue, err := savedDateDue(request)
+	if err != nil {
+		return provider.SavedAdd{}, err
+	}
 
-	params := provider.SavedAdd{TodoState: request.GetString("todo_state", "to_do"), DateDue: savedDateDue(request)}
+	params := provider.SavedAdd{TodoState: request.GetString("todo_state", ""), DateDue: dateDue}
+	if params.TodoState == "" {
+		params.TodoState = "to_do"
+	}
 	if !validSavedTodoState(params.TodoState) {
 		return provider.SavedAdd{}, invalidArguments(fmt.Sprintf("todo_state must be to_do or saved, got %q", params.TodoState))
 	}
@@ -387,7 +411,8 @@ func (h *SavedHandler) Tools() []ToolDef {
 			mcp.WithDescription("List items from Slack's To-dos tab and Saved section. Returns CSV: with include_messages=true the message rows come first, then a `#saved_items:` line and an item table (Channel,MsgID,DateCreated,DateDue,State,Type,TodoState,ItemID,Text). Channel and MsgID identify a message; ItemID identifies a custom to-do or a file. Needs a Slack browser session (xoxc/xoxd)."),
 			mcp.WithString("filter",
 				mcp.Description("Which list: 'saved' (Saved section, default), 'todo' (To-dos in progress), 'completed' (completed to-dos), 'archived' (empty since Slack moved archived items to Saved)."),
-				mcp.DefaultString("saved"),
+				mcp.Enum(savedFilters...),
+				mcp.DefaultString(savedFilters[0]),
 			),
 			mcp.WithNumber("limit",
 				mcp.Description(fmt.Sprintf("Maximum number of items to return from this page (capped at %d). Up to %d messages fetched. Default is %d.", maxSavedItems, maxSavedHydration, defaultSavedLimit)),
