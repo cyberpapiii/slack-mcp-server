@@ -12,7 +12,7 @@ For [Claude Desktop](https://claude.ai/download) users, you can use the DXT exte
 4. Fill in all required configuration fields:
     - Authentication method: `xoxc/xoxd`, `xoxp`, or `xoxb`.
     - Value for `SLACK_MCP_XOXC_TOKEN` and `SLACK_MCP_XOXD_TOKEN` for the `xoxc/xoxd` method, `SLACK_MCP_XOXP_TOKEN` for `xoxp`, or `SLACK_MCP_XOXB_TOKEN` for `xoxb`.
-    - You may also enable `Add Message Tool` to allow posting messages to channels.
+    - You may set `Add Message Tool` to restrict posting to listed channels; posting is on by default.
     - You may also change the User-Agent if you have Enterprise Slack.
 5. Enable MCP Server.
 

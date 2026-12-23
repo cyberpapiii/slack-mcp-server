@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -53,21 +54,21 @@ func TestUnitEveryReadHasAPacingRow(t *testing.T) {
 				_, _, err := api.GetConversationsContext(ctx, &slack.GetConversationsParameters{})
 				return err
 			},
-			"history": func() error {
+			"GetConversationHistoryContext": func() error {
 				_, err := web.GetConversationHistoryContext(ctx, &slack.GetConversationHistoryParameters{ChannelID: "C1"})
 				return err
 			},
-			"replies": func() error {
+			"GetConversationRepliesContext": func() error {
 				_, _, _, err := web.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{ChannelID: "C1", Timestamp: "1.2"})
 				return err
 			},
-			"keyword search":  func() error { _, err := web.SearchContext(ctx, "q", slack.SearchParameters{}); return err },
-			"semantic search": func() error { _, err := web.SearchSemantic(ctx, SemanticSearchRequest{Query: "q"}); return err },
-			"users search":    func() error { _, err := ap.SearchUsers(ctx, "ann", 5); return err },
-			"activity":        func() error { _, err := api.ActivityFeed(ctx, 5); return err },
-			"mute state":      func() error { _, err := api.GetMutedChannels(ctx); return err },
-			"saved":           func() error { _, err := api.SavedList(ctx, "saved", 5, ""); return err },
-			"drafts":          func() error { _, err := ap.Drafts().ListDrafts(ctx, "", 5); return err },
+			"SearchContext":  func() error { _, err := web.SearchContext(ctx, "q", slack.SearchParameters{}); return err },
+			"SearchSemantic": func() error { _, err := web.SearchSemantic(ctx, SemanticSearchRequest{Query: "q"}); return err },
+			"users search":   func() error { _, err := ap.SearchUsers(ctx, "ann", 5); return err },
+			"activity":       func() error { _, err := api.ActivityFeed(ctx, 5); return err },
+			"mute state":     func() error { _, err := api.GetMutedChannels(ctx); return err },
+			"saved":          func() error { _, err := api.SavedList(ctx, "saved", 5, ""); return err },
+			"drafts":         func() error { _, err := ap.Drafts().ListDrafts(ctx, "", 5); return err },
 		} {
 			assert.NoError(t, read(), name)
 		}
@@ -133,4 +134,64 @@ func TestUnitEnterpriseMergePacesEveryPage(t *testing.T) {
 		}
 		assert.Equal(t, []time.Duration{0, 0, 0, 3 * time.Second, 6 * time.Second}, at)
 	})
+}
+
+// A WebClient read is paced only if its method says so, so each one is either
+// driven by the test above or listed here with the writes.
+func TestUnitEveryWebClientMethodIsPacedOrListed(t *testing.T) {
+	paced := []string{"GetConversationHistoryContext", "GetConversationRepliesContext", "SearchContext", "SearchSemantic"}
+	unpacedReads := []string{
+		"GetCanvasContentContext",
+		"GetConversationInfoContext",
+		"GetConversationsForUserContext",
+		"GetDNDInfoContext",
+		"GetEmojiContext",
+		"GetFileContext",
+		"GetFileInfoContext",
+		"GetFilesContext",
+		"GetMessage",
+		"GetUserGroupMembersContext",
+		"GetUserGroupsContext",
+		"GetUserProfileContext",
+		"GetUsersInConversationContext",
+		"ListScheduled",
+		"LookupCanvasSectionsContext",
+	}
+	writes := []string{
+		"AddPinContext",
+		"AddReactionContext",
+		"ArchiveConversationContext",
+		"CancelScheduled",
+		"CompleteUploadExternalContext",
+		"CreateCanvasContext",
+		"CreateConversationContext",
+		"CreateUserGroupContext",
+		"DeleteMessageContext",
+		"EditCanvasContext",
+		"EndSnoozeContext",
+		"GetUploadURLExternalContext",
+		"InviteUsersToConversationContext",
+		"JoinConversationContext",
+		"MarkConversationContext",
+		"OpenConversationContext",
+		"PostMessageContext",
+		"RemovePinContext",
+		"RemoveReactionContext",
+		"RenameConversationContext",
+		"ScheduleMessageContext",
+		"SetPurposeOfConversationContext",
+		"SetSnoozeContext",
+		"SetTopicOfConversationContext",
+		"SetUserCustomStatusContext",
+		"UpdateMessageContext",
+		"UpdateUserGroupContext",
+		"UpdateUserGroupMembersContext",
+		"UpdateUserProfileContext",
+		"UploadExternalBytes",
+	}
+	var methods []string
+	for method := range reflect.TypeFor[*WebClient]().Methods() {
+		methods = append(methods, method.Name)
+	}
+	assert.ElementsMatch(t, methods, slices.Concat(paced, unpacedReads, writes))
 }

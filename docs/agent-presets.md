@@ -91,7 +91,7 @@ same Slack team and user, and cancellation leaves Slack unchanged.
 
 ## Preset: legacy full
 
-The default: all 73 tools implemented by this custom server, including every
+The default: every tool this server implements, including every
 write. It does not use Slack's official MCP.
 
 ```toml

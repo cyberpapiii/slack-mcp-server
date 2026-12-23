@@ -16,9 +16,8 @@ const BINARY_MAP = {
 function resolveBinaryPath() {
     // DXT leaves unset user configuration as literal placeholders.
     if (process.env.SLACK_MCP_DXT) {
-        for (const field of ['XOXC_TOKEN', 'XOXD_TOKEN', 'XOXP_TOKEN', 'XOXB_TOKEN', 'ADD_MESSAGE_TOOL']) {
-            const key = 'SLACK_MCP_' + field;
-            if (process.env[key] === '${user_config.' + field.toLowerCase() + '}') {
+        for (const [key, value] of Object.entries(process.env)) {
+            if (/^\$\{user_config\.\w+\}$/.test(value)) {
                 process.env[key] = '';
             }
         }

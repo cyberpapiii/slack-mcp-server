@@ -3,7 +3,8 @@
 // *slack.RateLimitedError and any other non-2xx status to
 // slack.StatusCodeError, caps the response body, and decodes Slack's
 // {ok,error,response_metadata} envelope into slack.SlackErrorResponse.
-// It never paces or retries; the Slack clients do both through limiter.Paced.
+// It never paces or retries; the Slack clients do both, for the reads in the
+// limiter table.
 package slackhttp
 
 import (

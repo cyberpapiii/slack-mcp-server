@@ -50,7 +50,7 @@ func main() {
 
 	enabledTools, err := capability.Select(enabledToolsFlag, toolPreset, os.Getenv)
 	if err != nil {
-		fatal(logger, "error in SLACK_MCP_ENABLED_TOOLS / SLACK_MCP_TOOL_PRESET", err)
+		fatal(logger, "error in "+capability.EnvEnabledTools+" / "+capability.EnvToolPreset, err)
 	}
 
 	settings, err := handler.SettingsFromEnv(os.Getenv)
@@ -141,7 +141,7 @@ func warnMissingOAuthScopes(p *provider.ApiProvider, enabled []string, logger *z
 		return
 	}
 	if missing := missingOAuthScopes(p, enabled, granted); len(missing) > 0 {
-		logger.Warn("The stored OAuth login lacks scopes enabled tools need; run slack-mcp-auth login --replace with the same SLACK_MCP_ENABLED_TOOLS, then restart",
+		logger.Warn("The stored OAuth login lacks scopes enabled tools need; run slack-mcp-auth login --replace with the same "+capability.EnvEnabledTools+", then restart",
 			zap.Strings("missing_scopes", missing),
 		)
 	}
@@ -170,7 +170,7 @@ func warnRemovedGateVars(logger *zap.Logger) {
 		if slices.Contains(capability.ChannelAllowlists(), name) {
 			continue
 		}
-		logger.Warn(name + " is ignored; tools are enabled only via SLACK_MCP_ENABLED_TOOLS or SLACK_MCP_TOOL_PRESET")
+		logger.Warn(name + " is ignored; tools are enabled only via " + capability.EnvEnabledTools + " or " + capability.EnvToolPreset)
 	}
 }
 

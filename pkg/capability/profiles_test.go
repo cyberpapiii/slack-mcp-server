@@ -1,23 +1,26 @@
 package capability
 
-import "testing"
+import (
+	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// Every preset but the default is a focused, safe subset: nothing destructive,
+// and nothing that writes outside the communication preset.
 func TestScopedPresets(t *testing.T) {
-	for _, name := range []string{"triage", "research", "communication", "workspace"} {
-		tools, err := presetTools(name)
-		if err != nil || len(tools) == 0 || validate(tools) != nil {
-			t.Fatalf("invalid profile %s", name)
+	for _, preset := range presets {
+		if preset.name == DefaultPreset {
+			continue
 		}
-		for _, tool := range tools {
-			meta, _ := Lookup(tool)
-			if meta.Destructive || (name != "communication" && !meta.ReadOnly) {
-				t.Fatalf("%s exposes %s", name, tool)
-			}
-		}
-		tools[0] = ""
-		again, _ := presetTools(name)
-		if again[0] == "" {
-			t.Fatal("shared profile slice")
+		tools := preset.tools()
+		require.NotEmpty(t, tools, preset.name)
+		require.NoError(t, validate(tools), preset.name)
+		for _, name := range tools {
+			tool, _ := Lookup(name)
+			assert.False(t, tool.Destructive, "%s exposes %s", preset.name, name)
+			assert.True(t, tool.ReadOnly || preset.name == "communication", "%s exposes %s", preset.name, name)
 		}
 	}
 }

@@ -1,6 +1,6 @@
 # Agent guide: local slack-mcp-server fork
 
-This repository is a **local fork** of [korotovsky/slack-mcp-server](https://github.com/korotovsky/slack-mcp-server) with about 165 fork-authored commits of MCP and agent-oriented improvements on top of upstream v1.3.0. It is **not** the npm release path. Production use on this machine goes through **Plug** → `bin/slack-mcp-server`.
+This repository is a **local fork** of [korotovsky/slack-mcp-server](https://github.com/korotovsky/slack-mcp-server) with fork-authored MCP and agent-oriented improvements on top of upstream v1.3.0. It is **not** the npm release path. Production use on this machine goes through **Plug** → `bin/slack-mcp-server`.
 
 ## Build and verify
 
@@ -64,7 +64,7 @@ The `sse` and `http` transports refuse to start unless `SLACK_MCP_API_KEY` is se
 
 ## Tool surface
 
-Canonical tool names: `capability.Names()` (`pkg/capability/catalog.go`), the one table every registered tool is built from (title, MCP hints, preset membership, credential requirement `Requires`, registration phase `CacheReady`, channel allowlist variable, OAuth scopes). Each handler family declares its tools' schemas and handlers next to the handlers (`Tools() []handler.ToolDef`); `pkg/server/handlers.go` builds the families and `pkg/server/server.go` registers what is served. There are **73** tools. The README "Tools" section lists them by family; `scripts/toolslist-snapshot.sh [preset] [out.json]` dumps the live `tools/list` for a preset. This fork is self-contained and does not use Slack's official MCP.
+Canonical tool names: `capability.Names()` (`pkg/capability/catalog.go`), the one table every registered tool is built from (title, MCP hints, preset membership, credential requirement `Requires`, registration phase `CacheReady`, channel allowlist variable, OAuth scopes). Each handler family declares its tools' schemas and handlers next to the handlers (`Tools() []handler.ToolDef`); `pkg/server/handlers.go` builds the families and `pkg/server/server.go` registers what is served. The README "Tools" section lists them by family; `scripts/toolslist-snapshot.sh [preset] [out.json]` dumps the live `tools/list` for a preset. This fork is self-contained and does not use Slack's official MCP.
 
 Browser-session tools (`capability.BrowserNames()`, rows with `Requires: BrowserSession`; registered only when xoxc/xoxd is configured, and wrapped in one session check, `pkg/server/browser_gate.go`, that answers `browser_session_required` while the session is degraded): `activity_mark_read`, `activity_unreads`, `conversations_unreads`, `drafts_*`, `saved_*`. Cache-dependent tools (`CacheReady`, registered after warm-up): `channels_list`, `channels_me`, `channels_starred`, `conversations_unreads`, `activity_unreads`, `activity_mark_read`.
 
@@ -90,15 +90,9 @@ Documented solutions: `docs/solutions/`, past problems solved in this repo (bugs
 
 Plug deployment uses `SLACK_MCP_ENABLED_TOOLS` as an allowlist. Adding a new tool to the server does **not** expose it in Cursor until the name is added to that env list and Plug is restarted.
 
-Tool registration has one rule (`handler.Availability`, `pkg/handler/availability.go`, which `slack_auth_status` also reports from): a tool is served iff its name is in the resolved enabled-tools list and the running credentials meet its `Requires` (`capability.Requirement.Met`, over the provider's `UserToken`/`UserOAuth`/`BrowserSession` predicates; the requirement table in `pkg/capability` also names each one's missing-credential code and whether it can degrade at run time); `CacheReady` tools wait for warm-up. The list comes from `capability.Select`: `--enabled-tools` or `--tool-preset` when given (a preset flag beats an inherited `SLACK_MCP_ENABLED_TOOLS`), otherwise `SLACK_MCP_ENABLED_TOOLS`, otherwise `SLACK_MCP_TOOL_PRESET` (`capability.DefaultPreset` `legacy-full`, every tool including writes, or `daily-power`, `triage`, `research`, `communication`, `workspace`). Matching is an exact per-entry comparison. `slack-mcp-auth login`/`manifest` resolve the same way (`--enabled-tools`, `--preset`, defaulting to the same env vars) so the login asks for the scopes the served tools need, and the server warns at startup when the stored login lacks any. A tool outside the list never appears in `tools/list`; there are no per-tool boolean gate variables. Any leftover `SLACK_MCP_*_TOOL` variable other than the three below is ignored and logged as a warning at startup.
+Tool registration has one rule (`handler.Availability`, `pkg/handler/availability.go`, which `slack_auth_status` also reports from): a tool is served iff its name is in the resolved enabled-tools list and the running credentials meet its `Requires` (`capability.Requirement.Met`, over the provider's `UserToken`/`UserOAuth`/`BrowserSession` predicates; the requirement table in `pkg/capability` also names each one's missing-credential code and whether it can degrade at run time); `CacheReady` tools wait for warm-up. The list comes from `capability.Select`: `--enabled-tools` or `--tool-preset` when given (a preset flag beats an inherited `SLACK_MCP_ENABLED_TOOLS`), otherwise `SLACK_MCP_ENABLED_TOOLS`, otherwise `SLACK_MCP_TOOL_PRESET` (`capability.DefaultPreset` `legacy-full`, every tool including writes; the README lists the rest). Matching is an exact per-entry comparison. `slack-mcp-auth login`/`manifest` resolve the same way (`--enabled-tools`, `--preset`, defaulting to the same env vars) so the login asks for the scopes the served tools need, and the server warns at startup when the stored login lacks any. A tool outside the list never appears in `tools/list`; there are no per-tool boolean gate variables. Any leftover `SLACK_MCP_*_TOOL` variable other than the three below is ignored and logged as a warning at startup.
 
-Three write families additionally take a channel allow/block list (the catalog's `ChannelAllowlist` column), parsed once at startup into `handler.Settings` and checked in the handler on the resolved channel ID (`Settings.requireChannel`); `TestUnitEveryAllowlistedToolRefusesADeniedChannel` (`pkg/handler/allowlist_test.go`) fails if a listed tool skips the check:
-
-| Env var | Scopes | Value |
-|---------|--------|-------|
-| `SLACK_MCP_ADD_MESSAGE_TOOL` | `conversations_add_message`, `files_upload`, `messages_schedule`, `messages_update`, `messages_delete`, `pins_add`, `pins_remove` | empty or `true`/`1`/`yes` = every channel; `C1,C2` = only those; `!C1,!C2` = all except those |
-| `SLACK_MCP_REACTION_TOOL` | `reactions_add`, `reactions_remove` | same shape |
-| `SLACK_MCP_CHANNEL_MANAGEMENT_TOOL` | `channels_rename`, `channels_set_topic`, `channels_set_purpose`, `channels_archive` | same shape |
+Three write families additionally take a channel allow/block list (the catalog's `ChannelAllowlist` column), parsed once at startup into `handler.Settings` and checked in the handler on the resolved channel ID (`Settings.requireChannel`); `TestUnitEveryAllowlistedToolRefusesADeniedChannel` (`pkg/handler/allowlist_test.go`) fails if a listed tool skips the check. The variables are `SLACK_MCP_ADD_MESSAGE_TOOL`, `SLACK_MCP_REACTION_TOOL` and `SLACK_MCP_CHANNEL_MANAGEMENT_TOOL`; the README environment table lists the tools each covers, and `pkg/capability/readme_test.go` checks it against the catalog. Empty or `true`/`1`/`yes` = every channel; `C1,C2` = only those; `!C1,!C2` = all except those.
 
 A denied channel returns a `permission_denied` tool error that names the variable. While a list is set, the target must be a conversation ID (`C`, `G`, `D`): Slack also accepts channel names and user IDs, which the list cannot match, so those return `invalid_arguments`. Setting one of these to `false` does not disable the tool; it blocks every channel (startup warns). Every entry must be a conversation ID; a channel name or user ID in the list fails at startup. To turn a tool off, drop it from the enabled-tools list.
 
@@ -121,6 +115,11 @@ pkg/slackhttp/               → the one hand-built Slack POST: 429/status/body 
 pkg/approval/                → prepare/execute token store
 pkg/limiter/                 → the per-method pacing table (each row holds its rate and burst) and the one retry loop
 pkg/text/                    → message/block-kit formatting
+pkg/transport/               → the outgoing HTTP client: proxy, TLS, user agent
+pkg/telemetry/               → per-request attempt, retry and wait counts
+pkg/envutil/                 → truthy/falsy environment values
+pkg/version/                 → build version
+pkg/test/util/               → live integration-test harness
 ```
 
 Uncached message authors (Slack Connect guests, members added since the last sync) are resolved in one batched `users.info` call per page: `userResolver.prefetch` (`pkg/handler/messages.go`) collects the ids the page will render and hands them to `ApiProvider.PatchUsers`, which chunks at 50 ids per call. `resolve` still falls back to a single-user `PatchUser` for anything the batch did not return, so a failed or short batch costs no more than the per-user path did. Both patch paths splice the sorted-by-id user search index rather than folding and re-sorting every cached user; `BenchmarkPatchUser` and `TestUnitPatchedSearchIndexMatchesFullRebuild` (`pkg/provider/cache_users_patch_test.go`) guard the cost and the equivalence.

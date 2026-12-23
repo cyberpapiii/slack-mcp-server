@@ -150,3 +150,15 @@ func TestCatalogCopiesCannotChangeScopes(t *testing.T) {
 	tool.Scopes[0] = "changed"
 	assert.Contains(t, OAuthScopesForTools([]string{ConversationsHistory}), "channels:history")
 }
+
+// The login asks for exactly the scopes the rows name, so a row without any
+// must be one that calls no scoped Slack method.
+func TestOnlyKnownToolsNeedNoScope(t *testing.T) {
+	assert.Equal(t, []string{ConversationsDraftMessage, ScheduledMessagesList, SlackAuthStatus},
+		names(func(tool Tool) bool { return tool.Requires != BrowserSession && len(tool.Scopes) == 0 }))
+}
+
+// The approval gate binds a token to a user, so it refuses a bot.
+func TestApprovalToolsRequireAUser(t *testing.T) {
+	assert.Empty(t, names(func(tool Tool) bool { return tool.Approval && tool.Requires == AnyToken }))
+}

@@ -61,7 +61,7 @@ func (h *ReactionsHandler) ReactionsRemoveHandler(ctx context.Context, request m
 // pins.add and pins.remove take the channel as their own argument and read
 // only the timestamp from the item.
 func (h *ReactionsHandler) PinsAddHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	channel, timestamp, err := h.messageTarget(ctx, capability.PinsAdd, request)
+	channel, timestamp, err := h.writeTarget(ctx, capability.PinsAdd, request)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +73,7 @@ func (h *ReactionsHandler) PinsAddHandler(ctx context.Context, request mcp.CallT
 }
 
 func (h *ReactionsHandler) PinsRemoveHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	channel, timestamp, err := h.messageTarget(ctx, capability.PinsRemove, request)
+	channel, timestamp, err := h.writeTarget(ctx, capability.PinsRemove, request)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +86,7 @@ func (h *ReactionsHandler) PinsRemoveHandler(ctx context.Context, request mcp.Ca
 
 // Reading the message includes reactions without requiring reactions:read.
 func (h *ReactionsHandler) ReactionsGetHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	channel, timestamp, err := h.messageTarget(ctx, capability.ReactionsGet, request)
+	channel, timestamp, err := h.messageTarget(ctx, request)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +108,7 @@ func (h *ReactionsHandler) ReactionsGetHandler(ctx context.Context, request mcp.
 }
 
 func (h *ReactionsHandler) reactionTarget(ctx context.Context, tool string, request mcp.CallToolRequest) (slack.ItemRef, string, error) {
-	channel, timestamp, err := h.messageTarget(ctx, tool, request)
+	channel, timestamp, err := h.writeTarget(ctx, tool, request)
 	if err != nil {
 		return slack.ItemRef{}, "", err
 	}
@@ -119,14 +119,20 @@ func (h *ReactionsHandler) reactionTarget(ctx context.Context, tool string, requ
 	return slack.ItemRef{Channel: channel, Timestamp: timestamp}, emoji, nil
 }
 
-// messageTarget reads the channel_id and timestamp of the message a tool acts
-// on, resolving a channel name and checking the tool's allowlist.
-func (h *ReactionsHandler) messageTarget(ctx context.Context, tool string, request mcp.CallToolRequest) (string, string, error) {
-	channel, err := h.messages.requiredChannel(ctx, request)
+// writeTarget is messageTarget for a tool with a channel allowlist.
+func (h *ReactionsHandler) writeTarget(ctx context.Context, tool string, request mcp.CallToolRequest) (string, string, error) {
+	channel, timestamp, err := h.messageTarget(ctx, request)
 	if err != nil {
 		return "", "", err
 	}
-	if err := h.settings.requireChannel(tool, channel); err != nil {
+	return channel, timestamp, h.settings.requireChannel(tool, channel)
+}
+
+// messageTarget reads the channel_id and timestamp of the message a tool acts
+// on, resolving a channel name.
+func (h *ReactionsHandler) messageTarget(ctx context.Context, request mcp.CallToolRequest) (string, string, error) {
+	channel, err := h.messages.requiredChannel(ctx, request)
+	if err != nil {
 		return "", "", err
 	}
 	timestamp := request.GetString("timestamp", "")

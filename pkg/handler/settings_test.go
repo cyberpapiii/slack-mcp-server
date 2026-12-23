@@ -85,7 +85,7 @@ func TestEachAllowlistGovernsOnlyItsTools(t *testing.T) {
 	require.NoError(t, err)
 	assert.Error(t, settings.requireChannel(capability.ChannelsRename, "C9"))
 	assert.NoError(t, settings.requireChannel(capability.ReactionsAdd, "C9"))
-	assert.NoError(t, settings.requireChannel(capability.ConversationsHistory, "C9"))
+	assert.Error(t, settings.requireChannel(capability.ConversationsHistory, "C1"), "a tool that asks without a catalog column is refused")
 }
 
 // Slack accepts channel names and user IDs where a channel ID goes, and a

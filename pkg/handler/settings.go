@@ -91,7 +91,7 @@ func (s Settings) outputMode(request mcp.CallToolRequest) (text.OutputMode, erro
 func (s Settings) requireChannel(tool, channel string) error {
 	spec, _ := capability.Lookup(tool)
 	if spec.ChannelAllowlist == "" {
-		return nil
+		return fmt.Errorf("%s names no channel allowlist in the tool catalog", tool)
 	}
 	list := s.allowlists[spec.ChannelAllowlist]
 	if list.channels != nil && !isConversationID(channel) {

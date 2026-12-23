@@ -208,7 +208,7 @@ type toolSelection struct {
 
 func (t *toolSelection) register(flags *flag.FlagSet) {
 	presetUsage := "request the scopes of this tool preset when no enabled-tools list is given: " + capability.PresetHelp() + "; defaults to $" + capability.EnvToolPreset
-	const enabledToolsUsage = "request the scopes these comma-separated tools need, as the server's SLACK_MCP_ENABLED_TOOLS serves them; defaults to $" + capability.EnvEnabledTools + " unless --preset is given"
+	const enabledToolsUsage = "request the scopes these comma-separated tools need, as the server's " + capability.EnvEnabledTools + " serves them; defaults to $" + capability.EnvEnabledTools + " unless --preset is given"
 	flags.StringVar(&t.enabledTools, "enabled-tools", "", enabledToolsUsage)
 	flags.StringVar(&t.preset, "preset", "", presetUsage)
 }

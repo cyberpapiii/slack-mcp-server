@@ -1,7 +1,9 @@
 package capability
 
 import (
+	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -41,5 +43,38 @@ func TestReadmeAllowlistRowsNameTheCatalogTools(t *testing.T) {
 func TestReadmeListsEveryPresetAndItsSize(t *testing.T) {
 	for _, preset := range presets {
 		assert.Equal(t, strconv.Itoa(len(preset.tools())), strings.TrimSpace(readmeRow(t, preset.name)[1]), preset.name)
+	}
+}
+
+// The family table lists every tool once.
+func TestReadmeFamilyTableListsEveryTool(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	require.NoError(t, err)
+	_, table, found := strings.Cut(string(readme), "| Family | Tools |")
+	require.True(t, found)
+	table, _, _ = strings.Cut(table, "\n\n")
+	var listed []string
+	for _, match := range regexp.MustCompile("`([a-z_]+)`").FindAllStringSubmatch(table, -1) {
+		listed = append(listed, match[1])
+	}
+	assert.ElementsMatch(t, Names(), listed)
+}
+
+// Every variable the code reads is documented.
+func TestReadmeNamesEveryEnvironmentVariable(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	require.NoError(t, err)
+	quoted := regexp.MustCompile(`"(SLACK_MCP_[A-Z_]+)"`)
+	for _, root := range []string{"../../pkg", "../../cmd"} {
+		require.NoError(t, filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
+			if err != nil || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || strings.Contains(path, "/pkg/test/") {
+				return err
+			}
+			source, err := os.ReadFile(path)
+			for _, match := range quoted.FindAllStringSubmatch(string(source), -1) {
+				assert.Regexp(t, match[1]+`\b`, string(readme), path)
+			}
+			return err
+		}))
 	}
 }

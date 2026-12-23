@@ -1,6 +1,10 @@
 package server
 
 import (
+	"encoding/json"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
@@ -160,4 +164,51 @@ func TestListsWriteToolsDeclareObjectArrayContracts(t *testing.T) {
 	properties := cells["properties"].(map[string]any)
 	link := properties["link"].(map[string]any)["items"].(map[string]any)
 	assert.ElementsMatch(t, []string{"original_url"}, link["required"])
+}
+
+// Descriptions point an agent at other tools by name. A renamed tool must not
+// leave its old name behind in one.
+func TestDescriptionsNameOnlyRealTools(t *testing.T) {
+	srv := newDemoServer(t, capability.Names())
+	srv.RegisterCacheDependentTools()
+	var families []string
+	for _, name := range capability.Names() {
+		family, _, _ := strings.Cut(name, "_")
+		families = append(families, family)
+	}
+	toolShaped := regexp.MustCompile(`#?\b(?:` + strings.Join(families, "|") + `)_[a-z_]+\b`)
+	for name, tool := range registeredTools(srv) {
+		served, err := json.Marshal(tool)
+		require.NoError(t, err)
+		var schema any
+		require.NoError(t, json.Unmarshal(served, &schema))
+		descriptions, fields := schemaText(schema)
+		for _, word := range toolShaped.FindAllString(strings.Join(descriptions, "\n"), -1) {
+			if strings.HasPrefix(word, "#") || slices.Contains(fields, word) {
+				continue // a CSV legend line, or one of the tool's own fields
+			}
+			assert.Contains(t, capability.Names(), word, "mentioned by %s", name)
+		}
+	}
+}
+
+// schemaText returns every description and every property name under node.
+func schemaText(node any) (descriptions, fields []string) {
+	switch node := node.(type) {
+	case []any:
+		for _, child := range node {
+			d, f := schemaText(child)
+			descriptions, fields = append(descriptions, d...), append(fields, f...)
+		}
+	case map[string]any:
+		for key, child := range node {
+			fields = append(fields, key)
+			if text, ok := child.(string); ok && key == "description" {
+				descriptions = append(descriptions, text)
+			}
+			d, f := schemaText(child)
+			descriptions, fields = append(descriptions, d...), append(fields, f...)
+		}
+	}
+	return descriptions, fields
 }
