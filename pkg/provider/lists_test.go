@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/slackhttp"
@@ -119,21 +120,23 @@ func TestUnitListsClientKeepsSlackErrors(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			fake := newFakeSlack(func(slackCall) *http.Response {
-				response := respond(test.status, test.response)
-				response.Header.Set("Retry-After", test.retryAfter)
-				return response
+			synctest.Test(t, func(t *testing.T) { // retries wait out Retry-After
+				fake := newFakeSlack(func(slackCall) *http.Response {
+					response := respond(test.status, test.response)
+					response.Header.Set("Retry-After", test.retryAfter)
+					return response
+				})
+				_, err := fake.lists().ListItems(context.Background(), ListItemsRequest{ListID: "F1"})
+				if test.slackCode != "" {
+					var slackErr slack.SlackErrorResponse
+					require.ErrorAs(t, err, &slackErr)
+					assert.Equal(t, test.slackCode, slackErr.Err)
+					return
+				}
+				var limited *slack.RateLimitedError
+				require.ErrorAs(t, err, &limited)
+				assert.Equal(t, test.wait, limited.RetryAfter)
 			})
-			_, err := fake.lists().ListItems(context.Background(), ListItemsRequest{ListID: "F1"})
-			if test.slackCode != "" {
-				var slackErr slack.SlackErrorResponse
-				require.ErrorAs(t, err, &slackErr)
-				assert.Equal(t, test.slackCode, slackErr.Err)
-				return
-			}
-			var limited *slack.RateLimitedError
-			require.ErrorAs(t, err, &limited)
-			assert.Equal(t, test.wait, limited.RetryAfter)
 		})
 	}
 }
