@@ -118,7 +118,6 @@ func DisableInteraction() error {
 	return nil
 }
 
-// darwinKeychain talks to the login keychain through Security.framework.
 type darwinKeychain struct{}
 
 func Platform() Store { return darwinKeychain{} }

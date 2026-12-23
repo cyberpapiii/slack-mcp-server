@@ -26,10 +26,9 @@ type authKey struct{}
 // Access decides who may call the server. The environment is read once, by
 // AccessFromEnv; the middlewares and the HTTP endpoint share the result.
 type Access struct {
-	transport string
-	apiKey    string
-	// deprecatedKey is set when apiKey came from SLACK_MCP_SSE_API_KEY.
-	deprecatedKey bool
+	transport     string
+	apiKey        string
+	deprecatedKey bool // apiKey came from SLACK_MCP_SSE_API_KEY
 	// allowUnauthenticated is SLACK_MCP_ALLOW_UNAUTHENTICATED=true, exact
 	// match only (docs); do not widen to IsTruthy.
 	allowUnauthenticated bool
@@ -77,7 +76,6 @@ func constantTimeEqualAPIKey(configured, provided string) bool {
 
 var errUnauthorized = errors.New("unauthorized")
 
-// authenticate checks the token AuthFromRequest put in ctx.
 func (a Access) authenticate(ctx context.Context, logger *zap.Logger) error {
 	if a.apiKey == "" {
 		if a.allowUnauthenticated {
