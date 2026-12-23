@@ -191,7 +191,6 @@ func (d *Directory) ChannelByRef(ref string) (Channel, error) {
 	return Channel{}, ErrNotCached
 }
 
-// UsersReady reports whether the users cache has loaded.
 func (d *Directory) UsersReady() bool { return d.usersReady }
 
 // Users lists every cached user, in no particular order, or

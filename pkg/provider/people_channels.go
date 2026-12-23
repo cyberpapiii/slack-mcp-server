@@ -12,11 +12,11 @@ import (
 	"github.com/slack-go/slack"
 )
 
+var _ PeopleChannelsClient = (*WebClient)(nil)
+
 // PeopleChannelsClient is the narrow Slack API surface used by profile, emoji,
 // and channel-membership tools. Mutation methods are called once; callers must
 // observe current Slack state before retrying an ambiguous failure.
-var _ PeopleChannelsClient = (*WebClient)(nil)
-
 type PeopleChannelsClient interface {
 	GetUserProfileContext(context.Context, *slack.GetUserProfileParameters) (*slack.UserProfile, error)
 	UpdateUserProfileContext(context.Context, UserProfileUpdate) (*slack.UserProfile, error)

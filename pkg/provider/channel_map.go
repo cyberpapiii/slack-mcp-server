@@ -41,7 +41,6 @@ func (c *ChannelsCache) add(ch Channel) {
 	}
 }
 
-// remove drops the conversation with this ID and its name index entry.
 func (c *ChannelsCache) remove(id string) {
 	ch, ok := c.Channels[id]
 	if !ok {
