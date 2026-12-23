@@ -4,8 +4,8 @@ import "testing"
 
 func TestScopedPresets(t *testing.T) {
 	for _, name := range []string{"triage", "research", "communication", "workspace"} {
-		tools, err := Preset(name)
-		if err != nil || len(tools) == 0 || Validate(tools) != nil {
+		tools, err := presetTools(name)
+		if err != nil || len(tools) == 0 || validate(tools) != nil {
 			t.Fatalf("invalid profile %s", name)
 		}
 		for _, tool := range tools {
@@ -15,7 +15,7 @@ func TestScopedPresets(t *testing.T) {
 			}
 		}
 		tools[0] = ""
-		again, _ := Preset(name)
+		again, _ := presetTools(name)
 		if again[0] == "" {
 			t.Fatal("shared profile slice")
 		}

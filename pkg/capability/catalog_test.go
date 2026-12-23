@@ -81,23 +81,23 @@ func TestOAuthScopesForToolsDedupsAndSorts(t *testing.T) {
 }
 
 func TestPresets(t *testing.T) {
-	daily, err := Preset("daily-power")
+	daily, err := presetTools("daily-power")
 	require.NoError(t, err)
 	assert.Equal(t, DailyPowerNames(), daily)
 
-	legacy, err := Preset("legacy-full")
+	legacy, err := presetTools("legacy-full")
 	require.NoError(t, err)
 	assert.Equal(t, Names(), legacy)
 
-	_, err = Preset("unknown")
+	_, err = presetTools("unknown")
 	assert.ErrorContains(t, err, "unknown tool preset")
 }
 
 func TestValidateNamesEveryUnknownTool(t *testing.T) {
-	require.NoError(t, Validate(nil))
-	require.NoError(t, Validate(Names()))
+	require.NoError(t, validate(nil))
+	require.NoError(t, validate(Names()))
 
-	err := Validate([]string{ChannelsList, "invalid_tool", "channel_list"})
+	err := validate([]string{ChannelsList, "invalid_tool", "channel_list"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid_tool, channel_list")
 	assert.NotContains(t, err.Error(), "invalid tool name(s): channels_list")
@@ -112,9 +112,11 @@ func (c creds) BrowserSession() bool { return c.browser }
 func TestRequirementTable(t *testing.T) {
 	bot := creds{}
 	assert.True(t, AnyToken.Met(bot))
-	for _, r := range []Requirement{UserToken, UserOAuth, BrowserSession} {
-		assert.False(t, r.Met(bot), "%s", r)
-		assert.Equal(t, r.String()+"_required", r.Missing())
+	for r, missing := range map[Requirement]string{
+		UserToken: "user_token_required", UserOAuth: "user_oauth_required", BrowserSession: "browser_session_required",
+	} {
+		assert.False(t, r.Met(bot), missing)
+		assert.Equal(t, missing, r.Missing())
 	}
 	assert.True(t, UserOAuth.Met(creds{oauth: true}))
 	assert.Empty(t, AnyToken.Missing())
