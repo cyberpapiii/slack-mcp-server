@@ -45,11 +45,11 @@ func buildHandlers(ws string, api *provider.ApiProvider, logger *zap.Logger, ava
 
 	for _, tools := range [][]handler.ToolDef{
 		handler.NewHistoryHandler(source, messages, logger, settings).Tools(),
-		handler.NewSearchHandler(source, messages, logger, settings, availability).Tools(),
+		handler.NewSearchHandler(source, messages, logger, settings).Tools(),
 		handler.NewUnreadsHandler(source, messages, logger, settings).Tools(),
-		handler.NewPostingHandler(source, messages, logger, settings, availability).Tools(),
+		handler.NewPostingHandler(source, messages, logger, settings).Tools(),
 		handler.NewReactionsHandler(source, messages, settings).Tools(),
-		handler.NewMembershipHandler(source, messages, logger, availability).Tools(),
+		handler.NewMembershipHandler(source, messages, logger).Tools(),
 		handler.NewFilesHandler(source, messages, logger, settings).Tools(),
 		users.Tools(),
 		channels.Tools(),

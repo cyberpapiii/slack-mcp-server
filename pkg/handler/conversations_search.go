@@ -21,15 +21,14 @@ type SearchAPI interface {
 }
 
 type SearchHandler struct {
-	api          SearchAPI
-	messages     MessagePipeline
-	logger       *zap.Logger
-	settings     Settings
-	availability Availability
+	api      SearchAPI
+	messages MessagePipeline
+	logger   *zap.Logger
+	settings Settings
 }
 
-func NewSearchHandler(api SearchAPI, messages MessagePipeline, logger *zap.Logger, settings Settings, availability Availability) *SearchHandler {
-	return &SearchHandler{api: api, messages: messages, logger: logger, settings: settings, availability: availability}
+func NewSearchHandler(api SearchAPI, messages MessagePipeline, logger *zap.Logger, settings Settings) *SearchHandler {
+	return &SearchHandler{api: api, messages: messages, logger: logger, settings: settings}
 }
 
 const (
@@ -90,7 +89,7 @@ func (h *SearchHandler) ConversationsSearchHandler(ctx context.Context, request 
 			m := searchMatchMessage(match)
 			refs[i] = messageRef{m.Channel, m.Timestamp, m.ThreadTimestamp, m.User, m.Text}
 		}
-		return referenceCSV(refs, renderOptions{availability: h.availability, meta: meta}, budget)
+		return referenceCSV(refs, h.messages.availability, meta, budget)
 	}
 	messages := h.messages.searchRows(ctx, messagesRes.Matches, mode)
 	return boundedMessages(messages, h.messages.render(mode, meta), budget)
@@ -109,7 +108,7 @@ func (h *SearchHandler) parseParamsToolSearch(ctx context.Context, req mcp.CallT
 	if chName := req.GetString("filter_in_channel", ""); chName != "" {
 		f, err := h.channelFilter(chName)
 		if err != nil {
-			h.logger.Debug("Invalid channel filter", zap.String("filter", chName), zap.Error(err))
+			h.logger.Debug("Invalid channel filter", zap.Error(err))
 			return nil, err
 		}
 		addFilter(filters, "in", f)
@@ -127,7 +126,7 @@ func (h *SearchHandler) parseParamsToolSearch(ctx context.Context, req mcp.CallT
 			f, err = h.userFilter(ctx, im)
 		}
 		if err != nil {
-			h.logger.Debug("Invalid IM/MPIM filter", zap.String("filter", im), zap.Error(err))
+			h.logger.Debug("Invalid IM/MPIM filter", zap.Error(err))
 			return nil, err
 		}
 		addFilter(filters, "in", f)
@@ -135,7 +134,7 @@ func (h *SearchHandler) parseParamsToolSearch(ctx context.Context, req mcp.CallT
 	if with := req.GetString("filter_users_with", ""); with != "" {
 		f, err := h.userFilter(ctx, with)
 		if err != nil {
-			h.logger.Debug("Invalid with-user filter", zap.String("filter", with), zap.Error(err))
+			h.logger.Debug("Invalid with-user filter", zap.Error(err))
 			return nil, err
 		}
 		addFilter(filters, "with", f)
@@ -143,7 +142,7 @@ func (h *SearchHandler) parseParamsToolSearch(ctx context.Context, req mcp.CallT
 	if from := req.GetString("filter_users_from", ""); from != "" {
 		f, err := h.userFilter(ctx, from)
 		if err != nil {
-			h.logger.Debug("Invalid from-user filter", zap.String("filter", from), zap.Error(err))
+			h.logger.Debug("Invalid from-user filter", zap.Error(err))
 			return nil, err
 		}
 		addFilter(filters, "from", f)
@@ -218,13 +217,13 @@ func (h *SearchHandler) userFilter(ctx context.Context, raw string) (string, err
 		patched, err := h.api.PatchUser(ctx, id)
 		if err != nil {
 			h.logger.Debug("Targeted user fetch failed, user not found", zap.String("user_id", id), zap.Error(err))
-			return "", h.availability.userNotFound(id)
+			return "", h.messages.availability.userNotFound(id)
 		}
 		return fmt.Sprintf("<@%s>", patched.ID), nil
 	}
 	u, err := h.api.Directory().UserByRef(name)
 	if err != nil {
-		return "", cacheMiss(name, err, h.availability.userNotFound)
+		return "", cacheMiss(name, err, h.messages.availability.userNotFound)
 	}
 	return fmt.Sprintf("<@%s>", u.ID), nil
 }
@@ -238,7 +237,7 @@ func (h *SearchHandler) channelFilter(raw string) (string, error) {
 	if strings.HasPrefix(name, "#") || kind == provider.IDChannel || kind == provider.IDGroup {
 		c, err := h.api.Directory().ChannelByRef(raw)
 		if err != nil {
-			return "", cacheMiss(raw, err, h.availability.channelNotFound)
+			return "", cacheMiss(raw, err, h.messages.availability.channelNotFound)
 		}
 		return c.Name, nil
 	}

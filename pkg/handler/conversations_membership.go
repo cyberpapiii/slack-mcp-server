@@ -25,14 +25,13 @@ type MembershipAPI interface {
 }
 
 type MembershipHandler struct {
-	api          MembershipAPI
-	messages     MessagePipeline
-	logger       *zap.Logger
-	availability Availability
+	api      MembershipAPI
+	messages MessagePipeline
+	logger   *zap.Logger
 }
 
-func NewMembershipHandler(api MembershipAPI, messages MessagePipeline, logger *zap.Logger, availability Availability) *MembershipHandler {
-	return &MembershipHandler{api: api, messages: messages, logger: logger, availability: availability}
+func NewMembershipHandler(api MembershipAPI, messages MessagePipeline, logger *zap.Logger) *MembershipHandler {
+	return &MembershipHandler{api: api, messages: messages, logger: logger}
 }
 
 func (h *MembershipHandler) ConversationsMarkHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -122,7 +121,7 @@ func (h *MembershipHandler) parseParamsToolOpenConversation(request mcp.CallTool
 		}
 		u, err := h.api.Directory().UserByRef(user)
 		if err != nil {
-			return nil, cacheMiss(user, err, h.availability.userNotFound)
+			return nil, cacheMiss(user, err, h.messages.availability.userNotFound)
 		}
 		userIDs = append(userIDs, u.ID)
 	}

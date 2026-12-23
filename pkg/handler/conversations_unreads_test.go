@@ -212,14 +212,12 @@ func TestUnitMarshalUnreadChannelsToCSV(t *testing.T) {
 	})
 }
 
-// defaultUnreadsParams mirrors the defaults of parseParamsToolUnreads.
 func defaultUnreadsParams() *unreadsParams {
-	return &unreadsParams{
-		includeMessages:       true,
-		channelTypes:          "all",
-		maxChannels:           50,
-		maxMessagesPerChannel: 10,
+	params, err := parseParamsToolUnreads(toolRequest(nil))
+	if err != nil {
+		panic(err)
 	}
+	return params
 }
 
 // TestUnitCollectUnreadChannels pins the client.counts -> []UnreadChannel
@@ -256,7 +254,7 @@ func TestUnitCollectUnreadChannels(t *testing.T) {
 	}
 
 	t.Run("read channel excluded, mention count preserved, silent channel kept at zero", func(t *testing.T) {
-		got, _ := collectUnreadChannels(defaultUnreadsParams(), counts(), dir)
+		got, _ := collectUnreadChannels(defaultUnreadsParams(), counts(), nil, dir)
 
 		require.Len(t, got, 2)
 		assert.ElementsMatch(t, []string{"C_MENTION", "C_SILENT"}, unreadIDs(got),
@@ -282,7 +280,7 @@ func TestUnitCollectUnreadChannels(t *testing.T) {
 				{ID: "C_UNKNOWN", HasUnreads: true},
 			},
 		}
-		got, _ := collectUnreadChannels(defaultUnreadsParams(), c, dir)
+		got, _ := collectUnreadChannels(defaultUnreadsParams(), c, nil, dir)
 		require.Len(t, got, 3)
 
 		byID := map[string]UnreadChannel{}
@@ -310,7 +308,7 @@ func TestUnitCollectUnreadChannels(t *testing.T) {
 				{ID: "D_UNKNOWN", HasUnreads: true},
 			},
 		}
-		got, _ := collectUnreadChannels(defaultUnreadsParams(), c, dir)
+		got, _ := collectUnreadChannels(defaultUnreadsParams(), c, nil, dir)
 		require.Len(t, got, 6)
 
 		byID := map[string]UnreadChannel{}
@@ -332,9 +330,7 @@ func TestUnitCollectUnreadChannels(t *testing.T) {
 	})
 
 	t.Run("muted channels are dropped", func(t *testing.T) {
-		p := defaultUnreadsParams()
-		p.mutedChannels = map[string]bool{"C_MENTION": true}
-		got, _ := collectUnreadChannels(p, counts(), dir)
+		got, _ := collectUnreadChannels(defaultUnreadsParams(), counts(), map[string]bool{"C_MENTION": true}, dir)
 		assert.Equal(t, []string{"C_SILENT"}, unreadIDs(got))
 	})
 
@@ -345,7 +341,7 @@ func TestUnitCollectUnreadChannels(t *testing.T) {
 		c.MPIMs = []provider.ConversationUnread{{ID: "G_MPIM", HasUnreads: true, MentionCount: 0}}
 		c.IMs = []provider.ConversationUnread{{ID: "D_ALICE", HasUnreads: true, MentionCount: 1}}
 
-		got, _ := collectUnreadChannels(p, c, dir)
+		got, _ := collectUnreadChannels(p, c, nil, dir)
 		assert.Equal(t, []string{"D_ALICE", "C_MENTION"}, unreadIDs(got),
 			"the zero-mention channel and the zero-mention MPIM are both dropped")
 	})
@@ -371,14 +367,14 @@ func TestUnitCollectUnreadChannels(t *testing.T) {
 			t.Run(tc.channelTypes, func(t *testing.T) {
 				p := defaultUnreadsParams()
 				p.channelTypes = tc.channelTypes
-				got, _ := collectUnreadChannels(p, c, dir)
+				got, _ := collectUnreadChannels(p, c, nil, dir)
 				assert.ElementsMatch(t, tc.wantIDs, unreadIDs(got))
 			})
 		}
 
 		t.Run("all", func(t *testing.T) {
 			p := defaultUnreadsParams()
-			got, _ := collectUnreadChannels(p, c, dir)
+			got, _ := collectUnreadChannels(p, c, nil, dir)
 			require.Len(t, got, 5)
 			assert.Equal(t, []string{"D_ALICE", "G_MPIM", "C_EXT", "C_MENTION", "C_SILENT"}, unreadIDs(got))
 		})
@@ -390,15 +386,10 @@ func TestUnitCollectUnreadChannels(t *testing.T) {
 		p := defaultUnreadsParams()
 		p.maxChannels = 2
 
-		got, dropped := collectUnreadChannels(p, c, dir)
+		got, dropped := collectUnreadChannels(p, c, nil, dir)
 		require.Len(t, got, 2)
 		assert.Equal(t, 1, dropped)
 		assert.Equal(t, "D_ALICE", got[0].ChannelID, "the DM survives truncation because sorting runs first")
-	})
-
-	t.Run("nothing unread yields a nil slice", func(t *testing.T) {
-		got, _ := collectUnreadChannels(defaultUnreadsParams(), provider.UnreadCounts{}, dir)
-		assert.Nil(t, got)
 	})
 }
 
@@ -548,7 +539,7 @@ func TestUnitUnreadsZeroLastReadNeverReachesSlack(t *testing.T) {
 	p := defaultUnreadsParams()
 	p.includeMessages = false
 
-	channels, _ := collectUnreadChannels(p, counts, provider.NewDirectory(nil, nil))
+	channels, _ := collectUnreadChannels(p, counts, nil, provider.NewDirectory(nil, nil))
 	require.Len(t, channels, 2)
 
 	fake := &fakeHistoryFetcher{

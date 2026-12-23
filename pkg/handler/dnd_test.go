@@ -58,3 +58,11 @@ func TestUnitDNDSetValidatesDuration(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 90, api.set)
 }
+
+func TestUnitDNDEndSnooze(t *testing.T) {
+	api := &fakeDNDAPI{status: &slack.DNDStatus{Enabled: true}}
+	result, err := NewDNDHandler(api, userIdentity).EndSnooze(context.Background(), mcp.CallToolRequest{})
+	require.NoError(t, err)
+	assert.True(t, api.ended)
+	assert.False(t, result.StructuredContent.(ToolResult[DNDStateData]).Data.SnoozeEnabled)
+}

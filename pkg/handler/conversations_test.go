@@ -236,7 +236,7 @@ func TestUnitSendStatus(t *testing.T) {
 		if sendEnabled {
 			served = []string{capability.ConversationsAddMessage}
 		}
-		return NewPostingHandler(nil, MessagePipeline{}, zap.NewNop(), envSettings(), servedTools(served...))
+		return NewPostingHandler(nil, MessagePipeline{availability: servedTools(served...)}, zap.NewNop(), envSettings())
 	}
 
 	t.Run("not available when add_message not enabled", func(t *testing.T) {
@@ -271,7 +271,7 @@ func TestUnitSendStatus(t *testing.T) {
 }
 
 func TestUnitDraftPreviewThread(t *testing.T) {
-	ch := NewPostingHandler(nil, MessagePipeline{}, zap.NewNop(), Settings{}, Availability{})
+	ch := NewPostingHandler(nil, MessagePipeline{}, zap.NewNop(), Settings{})
 	for ts, want := range map[string]string{"": "(top-level message)", "1234567890.123456": "1234567890.123456"} {
 		result, err := ch.ConversationsDraftMessageHandler(context.Background(), toolRequest(map[string]any{"channel_id": "C1234567890", "thread_ts": ts, "text": "hi", "content_type": "text/plain"}))
 		require.NoError(t, err)

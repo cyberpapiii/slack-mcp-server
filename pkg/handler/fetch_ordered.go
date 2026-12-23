@@ -7,15 +7,16 @@ import (
 
 // fanOutWorkers bounds the Slack reads one tool call runs at once when it
 // fetches a thread or channel per unread item. Plug runs up to max_concurrent
-// tool calls at once (4 in the local config), so the server can have several
-// of these fan-outs in flight; the process-wide Tier limiters still cap the
-// request rate to Slack.
+// tool calls at once (4 in the local config), so several fan-outs can be in
+// flight. The session's pacing lanes bound the total and honor Retry-After;
+// only some methods also have a rate.
 const fanOutWorkers = 4
 
 // fetchInOrder runs fetch for indexes 0..n-1 on at most fanOutWorkers
 // goroutines and returns the values and errors in index order. Once ctx is
-// done, unstarted indexes get ctx.Err() without calling fetch. done, when non-nil, is called after each
-// fetch with the number finished so far, never concurrently.
+// done, unstarted indexes get ctx.Err() without calling fetch. done, when
+// non-nil, is called after each fetch with the number finished so far, never
+// concurrently.
 //
 // Callers convert the results after it returns, on one goroutine: only the
 // Slack round trips run in parallel.

@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/capability"
@@ -45,7 +44,7 @@ func buildErrorRecoveryMiddleware(logger *zap.Logger) server.ToolHandlerMiddlewa
 				// prepare only reads. An action argument on another write must
 				// never make a retry look safe.
 				if meta.Approval {
-					mutation = strings.TrimSpace(req.GetString("action", "")) != "prepare"
+					mutation = !handler.IsPrepare(req)
 				}
 				err = handler.TypeError(err, mutation)
 				// A *handler.ToolError is an expected, typed outcome (bad

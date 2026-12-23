@@ -57,8 +57,6 @@ func (s *memoryStore) SaveIfGeneration(_ context.Context, expected uint64, recor
 	return nil
 }
 
-func (s *memoryStore) Delete(context.Context) error { return nil }
-
 type countingRefresher struct {
 	calls atomic.Int32
 	now   time.Time
@@ -320,16 +318,19 @@ func TestUnitSlackRefresherPreservesRetryAfter(t *testing.T) {
 	assert.Equal(t, 3*time.Minute, limited.RetryAfter)
 }
 
-func TestUnitSlackRefresherRejectsMissingExpiry(t *testing.T) {
+func TestUnitManagerRejectsAGrantWithoutExpiry(t *testing.T) {
 	client := &http.Client{Transport: oauthRoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		body := `{"ok":true,"authed_user":{"access_token":"xoxe.xoxp-new","refresh_token":"xoxe-refresh-new","scope":"channels:read"}}`
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 	})}
 	refresher := &SlackRefresher{HTTPClient: client, ClientID: "client-id"}
 
-	_, err := refresher.Refresh(context.Background(), "refresh-secret")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "incomplete rotated credential")
+	store := &memoryStore{record: Record{Version: RecordVersion, Generation: 1, AccessToken: "old", RefreshToken: "old-refresh", ExpiresAt: time.Now().Add(time.Minute), TeamID: "T1", UserID: "U1"}}
+	manager := NewManager(store, refresher, func(_ context.Context, run func() error) error { return run() })
+
+	_, err := manager.Current(context.Background())
+	require.ErrorContains(t, err, "incomplete rotated credential")
+	assert.Equal(t, "old-refresh", store.record.RefreshToken, "the stored credential is untouched")
 }
 
 func TestUnitGrantFallsBackToTheTopLevelToken(t *testing.T) {

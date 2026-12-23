@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -253,8 +254,10 @@ func savedDateDue(request mcp.CallToolRequest) string {
 	return strconv.Itoa(request.GetInt("date_due", 0))
 }
 
+var savedTodoStates = []string{"to_do", "saved"}
+
 func validSavedTodoState(state string) bool {
-	return state == "" || state == "to_do" || state == "saved"
+	return state == "" || slices.Contains(savedTodoStates, state)
 }
 
 func parseSavedUpdateParams(request mcp.CallToolRequest) (provider.SavedUpdate, error) {
@@ -376,7 +379,7 @@ func (h *SavedHandler) Tools() []ToolDef {
 	savedTargetTimestamp := mcp.WithString("timestamp", mcp.Description("Message timestamp (MsgID column in saved_list). Use with channel_id."))
 	savedTargetItemID := mcp.WithString("item_id", mcp.Description("ID of a custom to-do (Sa...) or a file (F...), from the ItemID column in saved_list. Use instead of channel_id and timestamp."))
 	savedTodoState := func(description string) mcp.ToolOption {
-		return mcp.WithString("todo_state", mcp.Enum("to_do", "saved"), mcp.Description(description))
+		return mcp.WithString("todo_state", mcp.Enum(savedTodoStates...), mcp.Description(description))
 	}
 
 	return []ToolDef{

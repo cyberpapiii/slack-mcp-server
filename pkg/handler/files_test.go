@@ -2,13 +2,13 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -86,47 +86,19 @@ func TestUnitFileShareFallsBackToFirstConversation(t *testing.T) {
 	assert.Equal(t, "1700000100.000200", msgID)
 }
 
-func TestUnitFileResultShapes(t *testing.T) {
-	keysOf := func(t *testing.T, s string) []string {
-		t.Helper()
-		var m map[string]any
-		require.NoError(t, json.Unmarshal([]byte(s), &m))
-		keys := make([]string, 0, len(m))
-		for k := range m {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		return keys
+func TestUnitAttachmentGetDataShapes(t *testing.T) {
+	get := func(file slack.File, body string) *mcp.CallToolResult {
+		f := &fileFake{file: &file, body: body}
+		result, err := NewFilesHandler(f, f.pipeline(), zap.NewNop(), Settings{}).FilesGetHandler(t.Context(), toolRequest(map[string]any{"file_id": file.ID}))
+		require.NoError(t, err)
+		return result
 	}
+	image := get(slack.File{ID: "F1", Name: "pic.png", Mimetype: "image/png", Size: 3, URLPrivateDownload: "https://example.test"}, "png")
+	assert.JSONEq(t, `{"file_id":"F1","filename":"pic.png","mimetype":"image/png","size":3}`, ResultText(image))
+	assert.True(t, slices.ContainsFunc(image.Content, func(c mcp.Content) bool { _, ok := c.(mcp.ImageContent); return ok }))
 
-	t.Run("image metadata emits exactly four keys", func(t *testing.T) {
-		out := fallbackJSON(fileMetadataPayload{
-			FileID:   "F0123ABC",
-			Filename: "pic.png",
-			Mimetype: "image/png",
-			Size:     7,
-		})
-		assert.Equal(t, []string{"file_id", "filename", "mimetype", "size"}, keysOf(t, out))
-	})
-
-	t.Run("text result emits exactly six keys with encoding none", func(t *testing.T) {
-		out := fallbackJSON(fileResultPayload{
-			FileID:   "F0123ABC",
-			Filename: "notes.txt",
-			Mimetype: "text/plain",
-			Size:     0,
-			Encoding: "none",
-			Content:  "",
-		})
-		assert.Equal(t,
-			[]string{"content", "encoding", "file_id", "filename", "mimetype", "size"},
-			keysOf(t, out))
-
-		var m map[string]any
-		require.NoError(t, json.Unmarshal([]byte(out), &m))
-		assert.Equal(t, "none", m["encoding"], "encoding must survive even when \"none\"")
-		assert.Equal(t, "", m["content"], "content key must be present even when empty")
-	})
+	empty := get(slack.File{ID: "F2", Name: "notes.txt", Mimetype: "text/plain", URLPrivateDownload: "https://example.test"}, "")
+	assert.JSONEq(t, `{"file_id":"F2","filename":"notes.txt","mimetype":"text/plain","size":0,"encoding":"none","content":""}`, ResultText(empty))
 }
 
 func TestUnitPageCursorRoundTrip(t *testing.T) {

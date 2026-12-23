@@ -43,8 +43,6 @@ type unreadsParams struct {
 	maxMessagesPerChannel int
 	mentionsOnly          bool
 	includeMuted          bool
-	mutedChannels         map[string]bool // populated at runtime from Slack prefs
-	mutedUnavailable      bool            // true when browser-session preferences could not be fetched
 }
 
 func sendProgress(ctx context.Context, request mcp.CallToolRequest, current, total int, message string) {
@@ -99,14 +97,8 @@ func (h *UnreadsHandler) ConversationsUnreadsHandler(ctx context.Context, reques
 	counts, err := h.api.ClientCounts(ctx)
 	wg.Wait()
 
-	if !params.includeMuted {
-		if mutedErr != nil {
-			h.logger.Warn("Failed to fetch muted channels, proceeding without mute filter", zap.Error(mutedErr))
-			params.mutedUnavailable = true
-		} else if len(mutedChannels) > 0 {
-			params.mutedChannels = mutedChannels
-			h.logger.Debug("Loaded muted channels", zap.Int("count", len(mutedChannels)))
-		}
+	if mutedErr != nil {
+		h.logger.Warn("Failed to fetch muted channels, proceeding without mute filter", zap.Error(mutedErr))
 	}
 
 	if err != nil {
@@ -114,20 +106,20 @@ func (h *UnreadsHandler) ConversationsUnreadsHandler(ctx context.Context, reques
 		return nil, fmt.Errorf("get Slack unread state: %w", err)
 	}
 
-	return h.processClientCountsResponse(ctx, request, params, counts, mode)
+	return h.processClientCountsResponse(ctx, request, params, counts, mutedChannels, mutedErr != nil, mode)
 }
 
-func (h *UnreadsHandler) processClientCountsResponse(ctx context.Context, request mcp.CallToolRequest, params *unreadsParams, counts provider.UnreadCounts, mode text.OutputMode) (*mcp.CallToolResult, error) {
+func (h *UnreadsHandler) processClientCountsResponse(ctx context.Context, request mcp.CallToolRequest, params *unreadsParams, counts provider.UnreadCounts, muted map[string]bool, mutedUnavailable bool, mode text.OutputMode) (*mcp.CallToolResult, error) {
 	h.logger.Debug("Got counts data",
 		zap.Int("channels", len(counts.Channels)),
 		zap.Int("mpims", len(counts.MPIMs)),
 		zap.Int("ims", len(counts.IMs)))
 
-	unreadChannels, dropped := collectUnreadChannels(params, counts, h.api.Directory())
+	unreadChannels, dropped := collectUnreadChannels(params, counts, muted, h.api.Directory())
 
 	h.logger.Debug("Found unread channels", zap.Int("count", len(unreadChannels)))
 
-	coverage := unreadsCoverage{mutedUnavailable: params.mutedUnavailable, maxChannels: params.maxChannels, dropped: dropped}
+	coverage := unreadsCoverage{mutedUnavailable: mutedUnavailable, maxChannels: params.maxChannels, dropped: dropped}
 
 	if !params.includeMessages {
 		if !h.backfillUnreadCounts(ctx, request, unreadChannels) {
@@ -253,7 +245,7 @@ func (h *UnreadsHandler) backfillUnreadCounts(ctx context.Context, request mcp.C
 
 // collectUnreadChannels turns a client.counts snapshot into the sorted, limited
 // list of unread channels plus the count cut by max_channels.
-func collectUnreadChannels(params *unreadsParams, counts provider.UnreadCounts, dir *provider.Directory) ([]UnreadChannel, int) {
+func collectUnreadChannels(params *unreadsParams, counts provider.UnreadCounts, muted map[string]bool, dir *provider.Directory) ([]UnreadChannel, int) {
 	var unreadChannels []UnreadChannel
 	sections := []struct {
 		snapshots []provider.ConversationUnread
@@ -265,7 +257,7 @@ func collectUnreadChannels(params *unreadsParams, counts provider.UnreadCounts, 
 	}
 	for _, section := range sections {
 		for _, snap := range section.snapshots {
-			if !snap.HasUnreads || params.mutedChannels[snap.ID] || (params.mentionsOnly && snap.MentionCount == 0) {
+			if !snap.HasUnreads || muted[snap.ID] || (params.mentionsOnly && snap.MentionCount == 0) {
 				continue
 			}
 			category := section.category

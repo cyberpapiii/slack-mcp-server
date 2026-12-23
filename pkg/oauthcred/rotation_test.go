@@ -27,9 +27,7 @@ type hookRefresher struct {
 }
 
 func (r *hookRefresher) Refresh(context.Context, string) (RefreshResult, error) {
-	if r.onRefresh != nil {
-		r.onRefresh()
-	}
+	r.onRefresh()
 	return RefreshResult{
 		AccessToken: "rotated-access", RefreshToken: "rotated-refresh",
 		ExpiresAt: r.now.Add(time.Hour), Scopes: []string{"channels:read"},

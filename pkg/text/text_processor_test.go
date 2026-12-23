@@ -209,6 +209,7 @@ func TestBlocksToText(t *testing.T) {
 					&slack.DividerBlock{
 						Type: slack.MBTDivider,
 					},
+					slack.NewImageBlock("https://example.test/a.png", "alt text", "", nil),
 				},
 			},
 			want: "visible text",

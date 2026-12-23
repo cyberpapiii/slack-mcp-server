@@ -103,6 +103,7 @@ func TestPeopleHandlerStatusNormalizesEmojiAndDoesNotRetry(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, service.statusCalls)
 	assert.Equal(t, ":focus:", service.statusEmoji)
+	assert.EqualValues(t, 123, service.statusExpires)
 	structured := result.StructuredContent.(ToolResult[struct{}])
 	assert.Equal(t, "outcome_unknown", structured.Error.Code)
 	assert.False(t, structured.Error.Retryable)

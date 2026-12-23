@@ -49,12 +49,12 @@ func boundedMessages(rows []Message, opts renderOptions, budget int) (*mcp.CallT
 	for i, m := range rows {
 		refs[i] = messageRef{m.Channel, m.MsgID, m.ThreadTs, m.UserID, m.Text}
 	}
-	return referenceCSV(refs, opts, budget)
+	return referenceCSV(refs, opts.availability, opts.meta, budget)
 }
 
-func referenceCSV(refs []messageRef, opts renderOptions, budget int) (*mcp.CallToolResult, error) {
+func referenceCSV(refs []messageRef, availability Availability, meta ResultMeta, budget int) (*mcp.CallToolResult, error) {
 	legend := fmt.Sprintf("#coverage: %d page references; previews only.%s\n", len(refs),
-		opts.availability.toolHint(capability.ConversationsGetMessage, " Fetch full text with %s using Channel and MsgID.", ""))
+		availability.toolHint(capability.ConversationsGetMessage, " Fetch full text with %s using Channel and MsgID.", ""))
 	// Shorten previews uniformly, never split CSV records or discard page keys.
 	for size := maxPreviewBytes; ; size /= 2 {
 		for i := range refs {
@@ -67,7 +67,7 @@ func referenceCSV(refs []messageRef, opts renderOptions, budget int) (*mcp.CallT
 				refs[i].Preview = strings.TrimSpace(value[:end])
 			}
 		}
-		result, err := csvResult(legend, opts.meta, &refs)
+		result, err := csvResult(legend, meta, &refs)
 		if err != nil {
 			return nil, err
 		}

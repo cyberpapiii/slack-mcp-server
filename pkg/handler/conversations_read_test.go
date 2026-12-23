@@ -22,7 +22,7 @@ func (f *searchFake) SearchContext(_ context.Context, _ string, params slack.Sea
 }
 
 func search(f *searchFake, args map[string]any) error {
-	_, err := NewSearchHandler(f, f.pipeline(), zap.NewNop(), Settings{}, Availability{}).ConversationsSearchHandler(context.Background(), toolRequest(args))
+	_, err := NewSearchHandler(f, f.pipeline(), zap.NewNop(), Settings{}).ConversationsSearchHandler(context.Background(), toolRequest(args))
 	return err
 }
 

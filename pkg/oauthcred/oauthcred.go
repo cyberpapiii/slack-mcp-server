@@ -131,11 +131,7 @@ func (r *SlackRefresher) Refresh(ctx context.Context, refreshToken string) (Refr
 	if err != nil {
 		return RefreshResult{}, fmt.Errorf("refresh Slack OAuth token: %w", err)
 	}
-	grant := grantFrom(response, time.Now())
-	if !grant.complete() {
-		return RefreshResult{}, errors.New("refresh Slack OAuth token: incomplete rotated credential")
-	}
-	return grant, nil
+	return grantFrom(response, time.Now()), nil
 }
 
 func splitScopes(raw string) []string {

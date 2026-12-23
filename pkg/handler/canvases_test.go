@@ -35,6 +35,7 @@ func TestCanvasHandlersValidateAndReturnPartialRead(t *testing.T) {
 	created, err := served(handler.Create(context.Background(), toolRequest(map[string]any{"title": "Plan", "markdown": "# Plan"})))
 	require.NoError(t, err)
 	assert.False(t, created.IsError)
+	assert.Equal(t, provider.CanvasCreateRequest{Title: "Plan", Markdown: "# Plan"}, api.created)
 	assert.Equal(t, "F1", created.StructuredContent.(ToolResult[CanvasMutationData]).Data.CanvasID)
 
 	read, err := served(handler.Read(context.Background(), toolRequest(map[string]any{"canvas_id": "F1"})))
@@ -46,6 +47,7 @@ func TestCanvasHandlersValidateAndReturnPartialRead(t *testing.T) {
 	replaced, err := served(handler.Update(context.Background(), toolRequest(map[string]any{"canvas_id": "F1", "changes": []any{map[string]any{"operation": "replace", "markdown": "x"}}})))
 	require.NoError(t, err)
 	assert.False(t, replaced.IsError)
+	assert.Equal(t, provider.CanvasUpdateRequest{CanvasID: "F1", Changes: []provider.CanvasChange{{Operation: "replace", Markdown: "x"}}}, api.updated)
 
 	invalid, err := served(handler.Update(context.Background(), toolRequest(map[string]any{"canvas_id": "F1", "changes": []any{map[string]any{"operation": "insert_before", "markdown": "x"}}})))
 	require.NoError(t, err)

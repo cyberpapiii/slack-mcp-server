@@ -28,9 +28,11 @@ const (
 )
 
 var (
-	maxUploadSize = strconv.Itoa(maxUploadBytes>>20) + " MiB"
+	maxUploadSize = mebibytes(maxUploadBytes)
 	maxRunesText  = strconv.Itoa(maxMessageRunes) + " characters"
 )
+
+func mebibytes(n int) string { return strconv.Itoa(n>>20) + " MiB" }
 
 var scheduleWindow = fmt.Sprintf("between %d seconds and %d days in the future", minScheduleLeadSeconds, maxScheduleLeadDays)
 

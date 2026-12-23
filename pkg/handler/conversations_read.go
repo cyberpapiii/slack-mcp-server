@@ -40,6 +40,8 @@ func NewHistoryHandler(api HistoryAPI, messages MessagePipeline, logger *zap.Log
 const (
 	defaultConversationsNumericLimit = 50
 	maxConversationsNumericLimit     = 1000
+	// timeRangePageSize is the page size of a duration limit such as 7d.
+	timeRangePageSize = 100
 	// maxMessagesPerFetch is the most timestamps one conversations_get_message
 	// call takes.
 	maxMessagesPerFetch = 20
@@ -143,7 +145,7 @@ func (h *HistoryHandler) ConversationsRepliesHandler(ctx context.Context, reques
 	}
 	threadTs := request.GetString("thread_ts", "")
 	if threadTs == "" {
-		h.logger.Debug("thread_ts not provided for replies", zap.String("thread_ts", threadTs))
+		h.logger.Debug("thread_ts not provided for replies")
 		return nil, invalidArguments("thread_ts must be a string")
 	}
 
@@ -272,7 +274,7 @@ func limitByExpression(limit string, now time.Time) (slackLimit int, oldest, lat
 	}
 	latest = fmt.Sprintf("%d.000000", now.Unix())
 	oldest = fmt.Sprintf("%d.000000", oldestTime.Unix())
-	return 100, oldest, latest, nil
+	return timeRangePageSize, oldest, latest, nil
 }
 
 func (h *HistoryHandler) Tools() []ToolDef {

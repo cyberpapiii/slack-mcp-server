@@ -22,15 +22,14 @@ type PostingAPI interface {
 }
 
 type PostingHandler struct {
-	api          PostingAPI
-	messages     MessagePipeline
-	logger       *zap.Logger
-	settings     Settings
-	availability Availability
+	api      PostingAPI
+	messages MessagePipeline
+	logger   *zap.Logger
+	settings Settings
 }
 
-func NewPostingHandler(api PostingAPI, messages MessagePipeline, logger *zap.Logger, settings Settings, availability Availability) *PostingHandler {
-	return &PostingHandler{api: api, messages: messages, logger: logger, settings: settings, availability: availability}
+func NewPostingHandler(api PostingAPI, messages MessagePipeline, logger *zap.Logger, settings Settings) *PostingHandler {
+	return &PostingHandler{api: api, messages: messages, logger: logger, settings: settings}
 }
 
 type addMessageParams struct {
@@ -127,7 +126,7 @@ func (h *PostingHandler) ConversationsDraftMessageHandler(ctx context.Context, r
 		formatStatus,
 		sendability,
 		params.text,
-		h.availability.toolHint(capability.ConversationsAddMessage, "\nTo send this message, use %s with the same parameters.", ""),
+		h.messages.availability.toolHint(capability.ConversationsAddMessage, "\nTo send this message, use %s with the same parameters.", ""),
 	)
 
 	return mcp.NewToolResultText(preview), nil
@@ -158,7 +157,7 @@ func (h *PostingHandler) messageBody(params *addMessageParams) messageBody {
 // conversations_draft_message share: the destination, thread, text and
 // content type.
 func (h *PostingHandler) parseMessageParams(ctx context.Context, request mcp.CallToolRequest) (*addMessageParams, error) {
-	if err := signpostFileParam(request, h.availability); err != nil {
+	if err := signpostFileParam(request, h.messages.availability); err != nil {
 		return nil, err
 	}
 
@@ -230,7 +229,7 @@ func invalidBlocks(err error) error {
 // sendStatus reports whether conversations_add_message would accept a
 // message to the given channel, for the conversations_draft_message preview.
 func (h *PostingHandler) sendStatus(channel string) string {
-	if !h.availability.servesName(capability.ConversationsAddMessage) {
+	if !h.messages.availability.servesName(capability.ConversationsAddMessage) {
 		return "not available"
 	}
 	if h.settings.requireChannel(capability.ConversationsAddMessage, channel) != nil {

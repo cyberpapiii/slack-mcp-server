@@ -77,7 +77,7 @@ func TestCompactAndBudgetedResultKeepEveryKey(t *testing.T) {
 		if compact {
 			pipeline = MessagePipeline{}
 		} // compact search must never consult the directory
-		ch := NewSearchHandler(f, pipeline, zap.NewNop(), Settings{}, Availability{})
+		ch := NewSearchHandler(f, pipeline, zap.NewNop(), Settings{})
 		r, err := ch.ConversationsSearchHandler(t.Context(), toolRequest(map[string]any{"search_query": "x", "max_bytes": 512, "compact": compact}))
 		require.NoError(t, err)
 		body := ResultText(r)
@@ -89,7 +89,7 @@ func TestCompactAndBudgetedResultKeepEveryKey(t *testing.T) {
 			require.Contains(t, body, fmt.Sprintf("C1234567890,1700000000.00000%d,1600000000.123456,U1234567890", i))
 		}
 	}
-	_, err := referenceCSV(make([]messageRef, 200), renderOptions{meta: slackMeta()}, 512)
+	_, err := referenceCSV(make([]messageRef, 200), Availability{}, slackMeta(), 512)
 	require.ErrorContains(t, err, "retry")
 }
 

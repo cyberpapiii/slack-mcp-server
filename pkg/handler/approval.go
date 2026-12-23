@@ -27,12 +27,23 @@ type ApprovalPhase struct {
 
 func (p ApprovalPhase) Prepared() bool { return p.Phase == "prepared" }
 
+const (
+	actionPrepare = "prepare"
+	actionExecute = "execute"
+)
+
+// IsPrepare reports whether an approval tool's call only previews its change.
+func IsPrepare(request mcp.CallToolRequest) bool {
+	prepare, err := approvalAction(request)
+	return err == nil && prepare
+}
+
 // approvalAction reads the action argument; prepare previews, execute acts.
 func approvalAction(request mcp.CallToolRequest) (prepare bool, err error) {
 	switch strings.TrimSpace(request.GetString("action", "")) {
-	case "prepare":
+	case actionPrepare:
 		return true, nil
-	case "execute":
+	case actionExecute:
 		return false, nil
 	default:
 		return false, invalidArguments("action must be prepare or execute")
@@ -55,7 +66,7 @@ func newApprovalGate(identity func() provider.ProviderIdentity) approvalGate {
 // approvalOptions are a destructive tool's parameters wrapped in the
 // prepare/execute pair every approval-gated tool takes.
 func approvalOptions(params ...mcp.ToolOption) []mcp.ToolOption {
-	options := []mcp.ToolOption{mcp.WithString("action", mcp.Required(), mcp.Enum("prepare", "execute"), mcp.Description(descPrepareAction))}
+	options := []mcp.ToolOption{mcp.WithString("action", mcp.Required(), mcp.Enum(actionPrepare, actionExecute), mcp.Description(descPrepareAction))}
 	options = append(options, params...)
 	return append(options, mcp.WithString("approval_token", mcp.Description(descApprovalToken)))
 }
