@@ -112,7 +112,7 @@ deps: ## Download dependencies
 test: ## Run the unit tests (with the race detector); live Slack tests are behind the integration build tag
 	# No -v: a passing run is 15 lines instead of ~1800, and a failing package
 	# still prints its full test output. Use `go test -v ./...` to see names.
-	$(GO) test -count=1 -race ./...
+	$(GO) test -count=1 -race -timeout 2m ./...
 
 .PHONY: test-integration
 test-integration: ## Run the live Slack tests (needs SLACK_MCP_XOXP_TOKEN, SLACK_MCP_OPENAI_API, ngrok)
@@ -132,10 +132,17 @@ lint: ## Vet, check formatting and check go.mod tidiness (read-only)
 PLUG_CONFIG ?= $(HOME)/Library/Application Support/plug/config.toml
 DEPLOY_STAGE ?= ./build/deploy-stage
 
+# Plug runs one checkout's bin/. Elsewhere, such as in a worktree, a deploy would
+# replace nothing and then wait two minutes for a restart that cannot come.
+REQUIRE_PLUG_CHECKOUT = @test -r "$(PLUG_CONFIG)" || { echo "Cannot read Plug config"; exit 1; }; \
+	grep -qF "\"$$PWD/bin/slack-mcp-server\"" "$(PLUG_CONFIG)" || { \
+		echo "Plug does not run $$PWD/bin/slack-mcp-server. Run this from the checkout Plug's config names."; exit 1; }
+
 # Keep the staged executable intact after approval. Overwriting a signed
 # executable in place can leave macOS using its old cached signature.
 .PHONY: deploy-local
 deploy-local: ## Sign, verify unattended Keychain access, then restart Plug's Slack server
+	$(REQUIRE_PLUG_CHECKOUT)
 	@mkdir -p $(DEPLOY_STAGE)
 	go build $(COMMON_BUILD_ARGS) -o $(DEPLOY_STAGE)/slack-mcp-server ./cmd/slack-mcp-server
 	go build -o $(DEPLOY_STAGE)/slack-mcp-auth ./cmd/slack-mcp-auth
@@ -145,7 +152,6 @@ deploy-local: ## Sign, verify unattended Keychain access, then restart Plug's Sl
 		codesign --force --sign "$(LOCAL_SIGNING_IDENTITY)" --identifier "$(LOCAL_SIGNING_IDENTIFIER)" "$$file"; \
 		codesign --verify --strict -R='identifier "$(LOCAL_SIGNING_IDENTIFIER)" and anchor apple generic and certificate leaf[subject.OU] = "$(LOCAL_SIGNING_TEAM)" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$$file"; \
 	done
-	@test -r "$(PLUG_CONFIG)" || { echo "Cannot read Plug config"; exit 1; }
 	@account() { awk -v key="$$1" '/^\[servers\.slack\.env\]/{f=1;next} /^\[/{f=0} f && $$1==key {v=$$0; sub(/^[^=]*=[ \t]*/,"",v); gsub(/"/,"",v); print v}' "$(PLUG_CONFIG)" 2>/dev/null; }; \
 	OAUTH_ACCOUNT=$$(account SLACK_MCP_OAUTH_KEYCHAIN_ACCOUNT); \
 	BROWSER_ACCOUNT=$$(account SLACK_MCP_BROWSER_KEYCHAIN_ACCOUNT); \
@@ -162,12 +168,30 @@ deploy-local: ## Sign, verify unattended Keychain access, then restart Plug's Sl
 		echo "Unattended Keychain access failed. bin/ and Plug are unchanged."; \
 		echo "For initial approval at the Mac, run make deploy-local KEYCHAIN_INTERACTIVE=1."; exit 1; }
 	@mkdir -p ./bin
-	rm -f ./bin/slack-mcp-server ./bin/slack-mcp-auth
+	@for name in slack-mcp-server slack-mcp-auth; do \
+		[ ! -f "./bin/$$name" ] || mv -f "./bin/$$name" "./bin/$$name.previous"; \
+	done
 	cp $(DEPLOY_STAGE)/slack-mcp-server ./bin/slack-mcp-server
 	cp $(DEPLOY_STAGE)/slack-mcp-auth ./bin/slack-mcp-auth
 	@echo "Built ./bin/slack-mcp-server"
 	@echo "Built ./bin/slack-mcp-auth"
 	@strings ./bin/slack-mcp-server 2>/dev/null | grep -m1 'github.com/korotovsky/slack-mcp-server/pkg/version.CommitHash=' || true
+	@$(MAKE) --no-print-directory restart-local
+
+.PHONY: rollback-local
+rollback-local: ## Swap bin/ with the binaries the last deploy replaced, then restart (run again to undo)
+	$(REQUIRE_PLUG_CHECKOUT)
+	@test -f ./bin/slack-mcp-server.previous && test -f ./bin/slack-mcp-auth.previous || { echo "No previous binaries in bin/"; exit 1; }
+	@set -e; for name in slack-mcp-server slack-mcp-auth; do \
+		mv -f "./bin/$$name" "./bin/$$name.swap"; \
+		mv -f "./bin/$$name.previous" "./bin/$$name"; \
+		mv -f "./bin/$$name.swap" "./bin/$$name.previous"; \
+	done
+	@$(MAKE) --no-print-directory restart-local
+
+.PHONY: restart-local
+restart-local: ## Stop the Slack server and wait for Plug to start it again
+	$(REQUIRE_PLUG_CHECKOUT)
 	@# plug server off is refused while http.slack_events needs the slack upstream,
 	@# and Plug reconnects a stopped stdio server within about a minute.
 	@if ! command -v plug >/dev/null 2>&1; then \

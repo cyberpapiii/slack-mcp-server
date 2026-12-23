@@ -1,9 +1,7 @@
+# Run by hand: the live tests need repository secrets this fork does not have, so on
+# every push this was a green check that had tested nothing.
 name: Integration Tests
 on:
-  push:
-    branches:
-      - master
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -18,31 +16,20 @@ jobs:
       NGROK_AUTH_TOKEN: ${{ secrets.NGROK_AUTH_TOKEN }}
 
     steps:
-      - name: Check integration credentials
-        id: credentials
-        shell: bash
+      - name: Require integration credentials
         run: |
-          if [[ -n "$SLACK_MCP_OPENAI_API" && -n "$SLACK_MCP_XOXP_TOKEN" && -n "$NGROK_AUTH_TOKEN" ]]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Live integration tests skipped because repository secrets are unavailable."
+          if [[ -z "$SLACK_MCP_OPENAI_API" || -z "$SLACK_MCP_XOXP_TOKEN" || -z "$NGROK_AUTH_TOKEN" ]]; then
+            echo "::error::Set the SLACK_MCP_OPENAI_API, SLACK_MCP_XOXP_TOKEN and NGROK_AUTH_TOKEN repository secrets first."
+            exit 1
           fi
 
       - name: Checkout
-        if: steps.credentials.outputs.available == 'true'
         uses: actions/checkout@v7
 
       - name: Set up Go
-        if: steps.credentials.outputs.available == 'true'
         uses: actions/setup-go@v7
         with:
           go-version-file: "go.mod"
 
-      - name: Download dependencies
-        if: steps.credentials.outputs.available == 'true'
-        run: make deps
-
       - name: Run integration tests
-        if: steps.credentials.outputs.available == 'true'
         run: make test-integration

@@ -1,0 +1,4 @@
+# Search tools (ripgrep and the editors and agents built on it) skip these:
+# finished plans and audit logs, about 540 KB that describe old code.
+docs/plans/
+.audit/

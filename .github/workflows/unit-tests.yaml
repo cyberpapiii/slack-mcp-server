@@ -20,10 +20,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: "go.mod"
-
-      - name: Download dependencies
-        run: make deps
+          # The runner has the latest patch installed; go.mod's exact one is a download.
+          go-version: "1.27.x"
 
       - name: Lint, unit tests, demo transports and tool catalog sizes
         run: make check
