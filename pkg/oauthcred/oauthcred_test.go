@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/slackhttp"
@@ -72,7 +73,7 @@ func (r *countingRefresher) Refresh(context.Context, string) (RefreshResult, err
 }
 
 func TestUnitManagerRefreshesOnceForConcurrentCallers(t *testing.T) {
-	now := time.Date(2026, 8, 9, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC()
 	store := &memoryStore{record: Record{
 		Version: RecordVersion, AccessToken: "old-access", RefreshToken: "old-refresh",
 		ExpiresAt: now.Add(time.Minute), Generation: 4,
@@ -82,9 +83,6 @@ func TestUnitManagerRefreshesOnceForConcurrentCallers(t *testing.T) {
 	managers := []*Manager{
 		NewManager(store, refresher, sharedLock),
 		NewManager(store, refresher, sharedLock),
-	}
-	for _, manager := range managers {
-		manager.now = func() time.Time { return now }
 	}
 
 	var wg sync.WaitGroup
@@ -114,7 +112,6 @@ func TestUnitManagerRejectsExpiredCredentialWithoutRotation(t *testing.T) {
 		Version: RecordVersion, AccessToken: "expired", ExpiresAt: now.Add(-time.Minute),
 	}}
 	manager := NewManager(store, nil, noLock)
-	manager.now = func() time.Time { return now }
 
 	_, err := manager.Current(context.Background())
 	assert.ErrorIs(t, err, ErrRefreshUnavailable)
@@ -126,21 +123,23 @@ func TestUnitPKCECallbackIsExactAndOneUse(t *testing.T) {
 	assert.NotEmpty(t, authz.Verifier)
 	assert.NotEmpty(t, authz.Challenge)
 
-	assert.Error(t, authz.ValidateCallback("wrong", authz.RedirectURI))
-	require.NoError(t, authz.ValidateCallback(authz.State, authz.RedirectURI))
-	assert.Error(t, authz.ValidateCallback(authz.State, authz.RedirectURI))
+	assert.Error(t, authz.ValidateCallback("wrong"))
+	require.NoError(t, authz.ValidateCallback(authz.State))
+	assert.Error(t, authz.ValidateCallback(authz.State))
 	_, err = NewPKCE("https://example.com/oauth/callback")
 	assert.Error(t, err)
 }
 
 func TestUnitPKCECallbackExpires(t *testing.T) {
-	authz, err := NewPKCE("http://127.0.0.1:19453/oauth/callback")
-	require.NoError(t, err)
-	authz.now = func() time.Time { return authz.ExpiresAt }
+	synctest.Test(t, func(t *testing.T) {
+		authz, err := NewPKCE("http://127.0.0.1:19453/oauth/callback")
+		require.NoError(t, err)
+		time.Sleep(LoginTimeout)
 
-	err = authz.ValidateCallback(authz.State, authz.RedirectURI)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "expired")
+		err = authz.ValidateCallback(authz.State)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "expired")
+	})
 }
 
 func TestUnitRecordStringIsRedacted(t *testing.T) {
@@ -157,7 +156,6 @@ func TestUnitManagerPreservesOldRecordOnRefreshFailure(t *testing.T) {
 		ExpiresAt: now.Add(time.Minute), Generation: 7,
 	}}
 	manager := NewManager(store, failingRefresher{}, noLock)
-	manager.now = func() time.Time { return now }
 
 	_, err := manager.Current(context.Background())
 	assert.Error(t, err)
@@ -175,7 +173,6 @@ func TestUnitManagerPreservesRotationBeforeValidation(t *testing.T) {
 	manager := NewManager(store, &countingRefresher{now: now}, noLock).WithValidator(
 		func(context.Context, Record) error { return errors.New("identity mismatch") },
 	)
-	manager.now = func() time.Time { return now }
 
 	_, err := manager.Current(context.Background())
 	require.Error(t, err)
@@ -196,7 +193,6 @@ func TestUnitManagerRejectsScopeLoss(t *testing.T) {
 		ExpiresAt: now.Add(time.Minute), Generation: 2, Scopes: []string{"channels:read", "chat:write"},
 	}}
 	manager := NewManager(store, &countingRefresher{now: now}, noLock)
-	manager.now = func() time.Time { return now }
 
 	_, err := manager.Current(context.Background())
 	require.Error(t, err)
@@ -216,7 +212,6 @@ func TestUnitManagerRetriesPendingRotationAfterStoreFailure(t *testing.T) {
 	store.failSaves.Store(1)
 	refresher := &countingRefresher{now: now}
 	manager := NewManager(store, refresher, noLock)
-	manager.now = func() time.Time { return now }
 
 	_, err := manager.Current(context.Background())
 	require.Error(t, err)
@@ -255,54 +250,58 @@ func TestUnitAuthorizedOAuthCommitRequiresScopesAndIdentity(t *testing.T) {
 }
 
 func TestUnitOAuthCodeExchangeUsesPKCEAndFixedSlackEndpoint(t *testing.T) {
-	authorization, err := NewPKCE("http://127.0.0.1:19453/oauth/callback")
-	require.NoError(t, err)
-	client := &http.Client{Transport: oauthRoundTripFunc(func(request *http.Request) (*http.Response, error) {
-		assert.Equal(t, "https://slack.com/api/oauth.v2.access", request.URL.String())
-		raw, readErr := io.ReadAll(request.Body)
-		require.NoError(t, readErr)
-		form, parseErr := url.ParseQuery(string(raw))
-		require.NoError(t, parseErr)
-		assert.Equal(t, authorization.Verifier, form.Get("code_verifier"))
-		assert.Equal(t, authorization.RedirectURI, form.Get("redirect_uri"))
-		body := `{"ok":true,"team":{"id":"T1"},"authed_user":{"id":"U1","access_token":"xoxe.xoxp-new","refresh_token":"xoxe-refresh","expires_in":43200,"scope":"channels:read,chat:write"}}`
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
-	})}
-	now := time.Now().UTC()
-	record, err := ExchangeCode(
-		context.Background(), client, "client-id", "client-secret", "code",
-		authorization.State, authorization.RedirectURI, authorization, now,
-	)
-	require.NoError(t, err)
-	assert.Equal(t, "T1", record.TeamID)
-	assert.Equal(t, "U1", record.UserID)
-	assert.Equal(t, now.Add(12*time.Hour), record.ExpiresAt)
-	assert.ElementsMatch(t, []string{"channels:read", "chat:write"}, record.Scopes)
+	synctest.Test(t, func(t *testing.T) {
+		authorization, err := NewPKCE("http://127.0.0.1:19453/oauth/callback")
+		require.NoError(t, err)
+		client := &http.Client{Transport: oauthRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+			assert.Equal(t, "https://slack.com/api/oauth.v2.access", request.URL.String())
+			raw, readErr := io.ReadAll(request.Body)
+			require.NoError(t, readErr)
+			form, parseErr := url.ParseQuery(string(raw))
+			require.NoError(t, parseErr)
+			assert.Equal(t, authorization.Verifier, form.Get("code_verifier"))
+			assert.Equal(t, authorization.RedirectURI, form.Get("redirect_uri"))
+			body := `{"ok":true,"team":{"id":"T1"},"authed_user":{"id":"U1","access_token":"xoxe.xoxp-new","refresh_token":"xoxe-refresh","expires_in":43200,"scope":"channels:read,chat:write"}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		})}
+		now := time.Now().UTC()
+		record, err := ExchangeCode(
+			context.Background(), client, "client-id", "client-secret", "code",
+			authorization.State, authorization,
+		)
+		require.NoError(t, err)
+		assert.Equal(t, "T1", record.TeamID)
+		assert.Equal(t, "U1", record.UserID)
+		assert.Equal(t, now.Add(12*time.Hour), record.ExpiresAt)
+		assert.ElementsMatch(t, []string{"channels:read", "chat:write"}, record.Scopes)
+	})
 }
 
 func TestUnitSlackRefresherSupportsPKCEPublicClient(t *testing.T) {
-	client := &http.Client{Transport: oauthRoundTripFunc(func(request *http.Request) (*http.Response, error) {
-		assert.Equal(t, "https://slack.com/api/oauth.v2.access", request.URL.String())
-		raw, err := io.ReadAll(request.Body)
-		require.NoError(t, err)
-		form, err := url.ParseQuery(string(raw))
-		require.NoError(t, err)
-		assert.Equal(t, "client-id", form.Get("client_id"))
-		assert.Equal(t, "refresh_token", form.Get("grant_type"))
-		assert.Equal(t, "refresh-secret", form.Get("refresh_token"))
-		assert.Empty(t, form.Get("client_secret"))
-		body := `{"ok":true,"authed_user":{"access_token":"xoxe.xoxp-new","refresh_token":"xoxe-refresh-new","expires_in":43200,"scope":"channels:read,chat:write"}}`
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
-	})}
-	now := time.Date(2026, 8, 9, 12, 0, 0, 0, time.UTC)
-	refresher := &SlackRefresher{HTTPClient: client, ClientID: "client-id", now: func() time.Time { return now }}
+	synctest.Test(t, func(t *testing.T) {
+		client := &http.Client{Transport: oauthRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+			assert.Equal(t, "https://slack.com/api/oauth.v2.access", request.URL.String())
+			raw, err := io.ReadAll(request.Body)
+			require.NoError(t, err)
+			form, err := url.ParseQuery(string(raw))
+			require.NoError(t, err)
+			assert.Equal(t, "client-id", form.Get("client_id"))
+			assert.Equal(t, "refresh_token", form.Get("grant_type"))
+			assert.Equal(t, "refresh-secret", form.Get("refresh_token"))
+			assert.Empty(t, form.Get("client_secret"))
+			body := `{"ok":true,"authed_user":{"access_token":"xoxe.xoxp-new","refresh_token":"xoxe-refresh-new","expires_in":43200,"scope":"channels:read,chat:write"}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		})}
+		now := time.Now().UTC()
+		refresher := &SlackRefresher{HTTPClient: client, ClientID: "client-id"}
 
-	result, err := refresher.Refresh(context.Background(), "refresh-secret")
-	require.NoError(t, err)
-	assert.Equal(t, "xoxe.xoxp-new", result.AccessToken)
-	assert.Equal(t, "xoxe-refresh-new", result.RefreshToken)
-	assert.Equal(t, now.Add(12*time.Hour), result.ExpiresAt)
-	assert.ElementsMatch(t, []string{"channels:read", "chat:write"}, result.Scopes)
+		result, err := refresher.Refresh(context.Background(), "refresh-secret")
+		require.NoError(t, err)
+		assert.Equal(t, "xoxe.xoxp-new", result.AccessToken)
+		assert.Equal(t, "xoxe-refresh-new", result.RefreshToken)
+		assert.Equal(t, now.Add(12*time.Hour), result.ExpiresAt)
+		assert.ElementsMatch(t, []string{"channels:read", "chat:write"}, result.Scopes)
+	})
 }
 
 func TestUnitSlackRefresherPreservesRetryAfter(t *testing.T) {
@@ -331,6 +330,21 @@ func TestUnitSlackRefresherRejectsMissingExpiry(t *testing.T) {
 	_, err := refresher.Refresh(context.Background(), "refresh-secret")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "incomplete rotated credential")
+}
+
+func TestUnitGrantFallsBackToTheTopLevelToken(t *testing.T) {
+	issued := time.Now()
+	response := slack.OAuthV2Response{AccessToken: "top", RefreshToken: "top-refresh", ExpiresIn: 60, Scope: "users:read"}
+	response.AuthedUser.RefreshToken = "ignored without a user access token"
+
+	grant := grantFrom(response, issued)
+	assert.True(t, grant.complete())
+	assert.Equal(t, RefreshResult{
+		AccessToken: "top", RefreshToken: "top-refresh", ExpiresAt: issued.Add(time.Minute).UTC(), Scopes: []string{"users:read"},
+	}, grant)
+
+	response.ExpiresIn = 0
+	assert.False(t, grantFrom(response, issued).complete())
 }
 
 func TestUnitIdentityMatchRequiresTeamAndUser(t *testing.T) {

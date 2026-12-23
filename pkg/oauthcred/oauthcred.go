@@ -28,12 +28,15 @@ const (
 	EnvKeychainAccount = "SLACK_MCP_OAUTH_KEYCHAIN_ACCOUNT"
 	EnvClientID        = "SLACK_MCP_OAUTH_CLIENT_ID"
 	EnvClientSecret    = "SLACK_MCP_OAUTH_CLIENT_SECRET"
+	// The workspace and user slack-mcp-auth login must sign in as. Only that
+	// command reads them.
+	EnvTeamID = "SLACK_MCP_OAUTH_TEAM_ID"
+	EnvUserID = "SLACK_MCP_OAUTH_USER_ID"
 )
 
 var ErrRefreshUnavailable = errors.New("OAuth refresh is unavailable")
 
-// Record is persisted only through Store. Callers must
-// never log or return this value.
+// Record holds live tokens: never log it or return it to a client.
 type Record struct {
 	Version           int       `json:"version"`
 	AccessToken       string    `json:"access_token"`
@@ -59,7 +62,7 @@ func (r Record) validate() error {
 	return nil
 }
 
-func (r Record) expiring(now time.Time, earlyRefresh time.Duration) bool {
+func (r Record) expiring(now time.Time) bool {
 	return !r.ExpiresAt.IsZero() && !r.ExpiresAt.After(now.Add(earlyRefresh))
 }
 
@@ -77,6 +80,28 @@ type RefreshResult struct {
 	Scopes       []string
 }
 
+// complete reports whether the grant can rotate again.
+func (r RefreshResult) complete() bool {
+	return r.AccessToken != "" && r.RefreshToken != "" && !r.ExpiresAt.IsZero()
+}
+
+// grantFrom reads the user grant of an oauth.v2.access answer, falling back to
+// the top-level token. ExpiresAt counts from issued and stays zero when Slack
+// sent no lifetime.
+func grantFrom(response slack.OAuthV2Response, issued time.Time) RefreshResult {
+	accessToken, refreshToken := response.AuthedUser.AccessToken, response.AuthedUser.RefreshToken
+	expiresIn, scope := response.AuthedUser.ExpiresIn, response.AuthedUser.Scope
+	if accessToken == "" {
+		accessToken, refreshToken = response.AccessToken, response.RefreshToken
+		expiresIn, scope = response.ExpiresIn, response.Scope
+	}
+	grant := RefreshResult{AccessToken: accessToken, RefreshToken: refreshToken, Scopes: splitScopes(scope)}
+	if expiresIn > 0 {
+		grant.ExpiresAt = issued.Add(time.Duration(expiresIn) * time.Second).UTC()
+	}
+	return grant
+}
+
 type Refresher interface {
 	Refresh(context.Context, string) (RefreshResult, error)
 }
@@ -88,7 +113,6 @@ type SlackRefresher struct {
 	HTTPClient   *http.Client
 	ClientID     string
 	ClientSecret string
-	now          func() time.Time
 }
 
 func (r *SlackRefresher) Refresh(ctx context.Context, refreshToken string) (RefreshResult, error) {
@@ -107,50 +131,33 @@ func (r *SlackRefresher) Refresh(ctx context.Context, refreshToken string) (Refr
 	if err != nil {
 		return RefreshResult{}, fmt.Errorf("refresh Slack OAuth token: %w", err)
 	}
-	now := r.now
-	if now == nil {
-		now = time.Now
-	}
-	accessToken := response.AuthedUser.AccessToken
-	rotatedRefresh := response.AuthedUser.RefreshToken
-	expiresIn := response.AuthedUser.ExpiresIn
-	scope := response.AuthedUser.Scope
-	if accessToken == "" {
-		accessToken = response.AccessToken
-		rotatedRefresh = response.RefreshToken
-		expiresIn = response.ExpiresIn
-		scope = response.Scope
-	}
-	if accessToken == "" || rotatedRefresh == "" || expiresIn <= 0 {
+	grant := grantFrom(response, time.Now())
+	if !grant.complete() {
 		return RefreshResult{}, errors.New("refresh Slack OAuth token: incomplete rotated credential")
 	}
-	return RefreshResult{
-		AccessToken: accessToken, RefreshToken: rotatedRefresh,
-		ExpiresAt: now().Add(time.Duration(expiresIn) * time.Second).UTC(),
-		Scopes:    splitScopes(scope),
-	}, nil
+	return grant, nil
 }
 
 func splitScopes(raw string) []string {
-	fields := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' })
-	return append([]string(nil), fields...)
+	return strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' })
 }
 
 type Manager struct {
-	store        Store
-	refresher    Refresher
-	lock         func(context.Context, func() error) error
-	now          func() time.Time
-	earlyRefresh time.Duration
-	validate     func(context.Context, Record) error
-	pending      *Record
-	mu           sync.Mutex
+	store     Store
+	refresher Refresher
+	lock      func(context.Context, func() error) error
+	validate  func(context.Context, Record) error
+	pending   *Record
+	mu        sync.Mutex
 }
 
 func (m *Manager) WithValidator(validate func(context.Context, Record) error) *Manager {
 	m.validate = validate
 	return m
 }
+
+// earlyRefresh is how long before expiry Current rotates the credential.
+const earlyRefresh = 5 * time.Minute
 
 // oauthRotateTimeout bounds one refresh call plus the save of the token it
 // returns. It is independent of the caller's context; see Current.
@@ -161,7 +168,6 @@ const oauthRotateTimeout = 30 * time.Second
 func NewManager(store Store, refresher Refresher, lock func(context.Context, func() error) error) *Manager {
 	return &Manager{
 		store: store, refresher: refresher, lock: lock,
-		now: time.Now, earlyRefresh: 5 * time.Minute,
 	}
 }
 
@@ -198,7 +204,7 @@ func (m *Manager) Current(ctx context.Context) (Record, error) {
 				return err
 			}
 		}
-		if !record.expiring(m.now(), m.earlyRefresh) {
+		if !record.expiring(time.Now()) {
 			current = record
 			return nil
 		}
@@ -215,7 +221,7 @@ func (m *Manager) Current(ctx context.Context) (Record, error) {
 		if err != nil {
 			return fmt.Errorf("refresh OAuth credential: %w", err)
 		}
-		if rotated.AccessToken == "" || rotated.RefreshToken == "" || rotated.ExpiresAt.IsZero() {
+		if !rotated.complete() {
 			return errors.New("refresh OAuth credential: incomplete rotated credential")
 		}
 		requiredScopes := append([]string(nil), record.Scopes...)
@@ -283,7 +289,6 @@ type PKCE struct {
 	RedirectURI string
 	ExpiresAt   time.Time
 	used        bool
-	now         func() time.Time
 	mu          sync.Mutex
 }
 
@@ -306,21 +311,20 @@ func NewPKCE(redirectURI string) (*PKCE, error) {
 		Challenge:   base64.RawURLEncoding.EncodeToString(digest[:]),
 		RedirectURI: u.String(),
 		ExpiresAt:   time.Now().Add(LoginTimeout),
-		now:         time.Now,
 	}, nil
 }
 
-func (p *PKCE) ValidateCallback(state, redirectURI string) error {
+func (p *PKCE) ValidateCallback(state string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.used {
 		return errors.New("OAuth callback already consumed")
 	}
-	if p.now == nil || !p.now().Before(p.ExpiresAt) {
+	if !time.Now().Before(p.ExpiresAt) {
 		return errors.New("OAuth callback state expired")
 	}
-	if state != p.State || redirectURI != p.RedirectURI {
-		return errors.New("OAuth callback state or redirect mismatch")
+	if state != p.State {
+		return errors.New("OAuth callback state mismatch")
 	}
 	p.used = true
 	return nil
@@ -334,9 +338,8 @@ func randomURLToken(bytes int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
-// CommitAuthorized is final authorization-code boundary. Caller
-// exchanges code using Slack app configuration, then supplies exact auth.test
-// identity validation before any credential becomes durable.
+// CommitAuthorized saves a login's credential once it can rotate, holds the
+// required scopes and passes validateIdentity.
 func CommitAuthorized(
 	ctx context.Context,
 	store Store,
@@ -354,9 +357,6 @@ func CommitAuthorized(
 	if missing := MissingScopes(requiredScopes, record.Scopes); len(missing) != 0 {
 		return fmt.Errorf("authorized OAuth credential is missing required scopes: %s", strings.Join(missing, ","))
 	}
-	if validateIdentity == nil {
-		return errors.New("OAuth identity validation is required before commit")
-	}
 	if err := validateIdentity(ctx, record); err != nil {
 		return fmt.Errorf("validate authorized OAuth identity: %w", err)
 	}
@@ -368,14 +368,14 @@ func CommitAuthorized(
 func ExchangeCode(
 	ctx context.Context,
 	client *http.Client,
-	clientID, clientSecret, code, callbackState, callbackRedirect string,
+	clientID, clientSecret, code, callbackState string,
 	authorization *PKCE,
-	now time.Time,
 ) (Record, error) {
 	if authorization == nil {
 		return Record{}, errors.New("PKCE authorization state is required")
 	}
-	if err := authorization.ValidateCallback(callbackState, callbackRedirect); err != nil {
+	issued := time.Now()
+	if err := authorization.ValidateCallback(callbackState); err != nil {
 		return Record{}, err
 	}
 	if clientID == "" || code == "" {
@@ -394,26 +394,15 @@ func ExchangeCode(
 	if err != nil {
 		return Record{}, fmt.Errorf("exchange Slack OAuth code: %w", err)
 	}
-	accessToken := exchanged.AuthedUser.AccessToken
-	refreshToken := exchanged.AuthedUser.RefreshToken
-	expiresIn := exchanged.AuthedUser.ExpiresIn
-	scopes := splitScopes(exchanged.AuthedUser.Scope)
-	userID := exchanged.AuthedUser.ID
-	if accessToken == "" {
-		accessToken = exchanged.AccessToken
-		refreshToken = exchanged.RefreshToken
-		expiresIn = exchanged.ExpiresIn
-		scopes = splitScopes(exchanged.Scope)
-	}
+	grant := grantFrom(exchanged, issued)
 	record := Record{
-		Version: RecordVersion, AccessToken: accessToken, RefreshToken: refreshToken,
-		ExpiresAt: now.Add(time.Duration(expiresIn) * time.Second).UTC(),
-		TeamID:    exchanged.Team.ID, UserID: userID, Scopes: scopes,
+		Version: RecordVersion, AccessToken: grant.AccessToken, RefreshToken: grant.RefreshToken,
+		ExpiresAt: grant.ExpiresAt, TeamID: exchanged.Team.ID, UserID: exchanged.AuthedUser.ID, Scopes: grant.Scopes,
 	}
 	if err := record.validate(); err != nil {
 		return Record{}, err
 	}
-	if record.RefreshToken == "" || expiresIn <= 0 {
+	if !grant.complete() {
 		return Record{}, errors.New("Slack OAuth exchange did not return rotating credentials")
 	}
 	return record, nil

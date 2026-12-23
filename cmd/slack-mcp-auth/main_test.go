@@ -97,9 +97,9 @@ func TestLoginScopesFollowTheEnabledTools(t *testing.T) {
 }
 
 func TestLoginRequiresExpectedIdentity(t *testing.T) {
-	t.Setenv("SLACK_MCP_OAUTH_CLIENT_ID", "client-id")
-	t.Setenv("SLACK_MCP_OAUTH_TEAM_ID", "")
-	t.Setenv("SLACK_MCP_OAUTH_USER_ID", "")
+	t.Setenv(oauthcred.EnvClientID, "client-id")
+	t.Setenv(oauthcred.EnvTeamID, "")
+	t.Setenv(oauthcred.EnvUserID, "")
 	err := runLogin([]string{"--no-open"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "team and user IDs")
@@ -152,7 +152,7 @@ func TestBuildAuthorizationURLFollowsGovSlack(t *testing.T) {
 	t.Cleanup(slackhttp.SetGovSlack(true))
 	authorization, err := oauthcred.NewPKCE(defaultRedirectURI)
 	require.NoError(t, err)
-	raw, err := buildAuthorizationURL("client-id", "", nil, authorization)
+	raw, err := buildAuthorizationURL("client-id", "T1", nil, authorization)
 	require.NoError(t, err)
 	parsed, err := url.Parse(raw)
 	require.NoError(t, err)
