@@ -68,10 +68,10 @@ func TestUnitNewOAuthTokenNeedsNoCookie(t *testing.T) {
 }
 
 func TestUnitNewRejectsIncompleteCredentials(t *testing.T) {
-	if _, err := New("", ""); err != ErrNoToken {
-		t.Errorf("empty token: got %v, want ErrNoToken", err)
+	if _, err := New("", ""); err != errNoToken {
+		t.Errorf("empty token: got %v, want errNoToken", err)
 	}
-	if _, err := New(clientToken, ""); err != ErrNoCookies {
-		t.Errorf("xoxc without cookie: got %v, want ErrNoCookies", err)
+	if _, err := New(clientToken, ""); err != errNoCookies {
+		t.Errorf("xoxc without cookie: got %v, want errNoCookies", err)
 	}
 }

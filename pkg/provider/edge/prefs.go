@@ -20,7 +20,7 @@ type allNotificationsPrefs struct {
 }
 
 type channelNotifSettings struct {
-	Muted *bool `json:"muted,omitempty"`
+	Muted bool `json:"muted,omitempty"`
 }
 
 func (cl *Client) GetMutedChannels(ctx context.Context) (map[string]bool, error) {
@@ -50,7 +50,7 @@ func (cl *Client) GetMutedChannels(ctx context.Context) (map[string]bool, error)
 
 	muted := make(map[string]bool, len(notifPrefs.Channels))
 	for channelID, settings := range notifPrefs.Channels {
-		if settings.Muted != nil && *settings.Muted {
+		if settings.Muted {
 			muted[channelID] = true
 		}
 	}

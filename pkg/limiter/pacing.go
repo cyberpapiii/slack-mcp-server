@@ -24,7 +24,7 @@ type Lane struct {
 	until  time.Time
 }
 
-func NewLane(bucket *rate.Limiter) *Lane {
+func newLane(bucket *rate.Limiter) *Lane {
 	return &Lane{bucket: bucket, slots: make(chan struct{}, 4)}
 }
 
@@ -81,7 +81,7 @@ var reads = map[string]policy{
 func SlackPacing() Pacing {
 	p := Pacing{}
 	for method, policy := range reads {
-		p[method] = NewLane(policy.bucket())
+		p[method] = newLane(policy.bucket())
 	}
 	return p
 }

@@ -71,10 +71,10 @@ type canvasSlackAPI interface {
 
 type CanvasProvider struct{ client canvasSlackAPI }
 
-func NewCanvasProvider(client canvasSlackAPI) *CanvasProvider { return &CanvasProvider{client: client} }
+func newCanvasProvider(client canvasSlackAPI) *CanvasProvider { return &CanvasProvider{client: client} }
 
 func (ap *ApiProvider) Canvases() *CanvasProvider {
-	return NewCanvasProvider(ap.WebAPI())
+	return newCanvasProvider(ap.WebAPI())
 }
 
 func (p *CanvasProvider) CreateCanvas(ctx context.Context, request CanvasCreateRequest) (string, error) {

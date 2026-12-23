@@ -39,7 +39,7 @@ func TestUnitBackgroundRefresh(t *testing.T) {
 		require.NoError(t, ap.usersCacheSpec().load(t.Context()))
 		synctest.Wait()
 		require.Equal(t, 1, client.calls, "stale reads share a fetch")
-		time.Sleep(time.Minute)
+		time.Sleep(backgroundRefreshTimeout)
 		synctest.Wait()
 		require.Equal(t, []error{context.DeadlineExceeded}, client.stopped)
 		require.NoError(t, ap.usersCacheSpec().load(t.Context()))

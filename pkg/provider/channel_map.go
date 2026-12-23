@@ -21,8 +21,8 @@ type Channel struct {
 }
 
 type ChannelsCache struct {
-	Channels    map[string]Channel `json:"channels"`
-	ChannelsInv map[string]string  `json:"channels_inv"`
+	Channels    map[string]Channel
+	ChannelsInv map[string]string
 }
 
 func newChannelsCache(size int) *ChannelsCache {

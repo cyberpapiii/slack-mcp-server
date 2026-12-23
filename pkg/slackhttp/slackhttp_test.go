@@ -99,7 +99,7 @@ func TestPostStatusErrors(t *testing.T) {
 
 	t.Run("an oversized body is refused", func(t *testing.T) {
 		client := doFunc(func(*http.Request) (*http.Response, error) {
-			return respond(http.StatusOK, strings.Repeat("a", MaxResponseBytes+1), nil), nil
+			return respond(http.StatusOK, strings.Repeat("a", maxResponseBytes+1), nil), nil
 		})
 		_, err := Post(context.Background(), client, Request{URL: "https://x"})
 		require.Error(t, err)
@@ -128,18 +128,18 @@ func TestDecode(t *testing.T) {
 }
 
 func TestRateLimited(t *testing.T) {
-	assert.Nil(t, RateLimited(&http.Response{StatusCode: http.StatusOK}))
+	assert.Nil(t, rateLimited(&http.Response{StatusCode: http.StatusOK}))
 
 	withHeader := &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": []string{" 7 "}}}
-	limited := RateLimited(withHeader)
+	limited := rateLimited(withHeader)
 	require.NotNil(t, limited)
 	assert.Equal(t, 7*time.Second, limited.RetryAfter)
 
 	for _, raw := range []string{"", "soon", "-1"} {
 		resp := &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": []string{raw}}}
-		limited := RateLimited(resp)
+		limited := rateLimited(resp)
 		require.NotNil(t, limited, raw)
-		assert.Equal(t, DefaultRetryAfter, limited.RetryAfter, raw)
+		assert.Equal(t, defaultRetryAfter, limited.RetryAfter, raw)
 	}
 }
 

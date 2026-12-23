@@ -13,10 +13,6 @@ type usersSearchResponse struct {
 }
 
 func (cl *Client) UsersSearch(ctx context.Context, query string, count int) ([]slack.User, error) {
-	if count <= 0 {
-		count = 10
-	}
-
 	req := &usersSearchForm{
 		Token: cl.token,
 		Query: query,

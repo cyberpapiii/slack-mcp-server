@@ -207,13 +207,13 @@ func (c *MCPSlackClient) useBrowserEdge(browserEdge *edge.Client) {
 	c.browserState.Store(int32(browserStateActive))
 }
 
-// BrowserReprobeInterval is how often a degraded browser session is retried.
+// browserReprobeInterval is how often a degraded browser session is retried.
 // Recovery needs the credential to work again (a refreshed Keychain item, or
 // Slack clearing a transient failure), so a slow cadence is enough.
-const BrowserReprobeInterval = 5 * time.Minute
+const browserReprobeInterval = 5 * time.Minute
 
 func BrowserReprobeEvery() string {
-	return strconv.Itoa(int(BrowserReprobeInterval/time.Minute)) + " minutes"
+	return strconv.Itoa(int(browserReprobeInterval/time.Minute)) + " minutes"
 }
 
 // reprobeBrowser retries a degraded browser session once and reattaches it
@@ -234,10 +234,10 @@ func (c *MCPSlackClient) reprobeBrowser(ctx context.Context, source browserSourc
 }
 
 // runBrowserReprobe retries a degraded browser session every
-// BrowserReprobeInterval until ctx ends, so it recovers without a restart. A
+// browserReprobeInterval until ctx ends, so it recovers without a restart. A
 // healthy session costs one state check per tick.
 func (c *MCPSlackClient) runBrowserReprobe(ctx context.Context, source browserSource) {
-	ticker := time.NewTicker(BrowserReprobeInterval)
+	ticker := time.NewTicker(browserReprobeInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -254,10 +254,26 @@ func (c *MCPSlackClient) runBrowserReprobe(ctx context.Context, source browserSo
 	}
 }
 
-func (c *MCPSlackClient) ClientUserBoot(ctx context.Context) (*edge.ClientUserBootResponse, error) {
-	return browserCall(c, "client.userBoot", func(session *edge.Client) (*edge.ClientUserBootResponse, error) {
+// SharedDMUsers lists the other person in each DM shared with another
+// workspace.
+func (c *MCPSlackClient) SharedDMUsers(ctx context.Context) ([]string, error) {
+	boot, err := browserCall(c, "client.userBoot", func(session *edge.Client) (*edge.ClientUserBootResponse, error) {
 		return session.ClientUserBoot(ctx)
 	})
+	if err != nil {
+		return nil, err
+	}
+	return sharedDMUsers(boot.IMs), nil
+}
+
+func sharedDMUsers(ims []edge.Channel) []string {
+	var users []string
+	for _, im := range ims {
+		if (im.IsShared || im.IsExtShared) && im.User != "" {
+			users = append(users, im.User)
+		}
+	}
+	return users
 }
 
 func (c *MCPSlackClient) ClientCounts(ctx context.Context) (UnreadCounts, error) {

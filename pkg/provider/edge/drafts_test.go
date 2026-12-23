@@ -119,12 +119,12 @@ func assertDraftJSON(t *testing.T, form url.Values, field, key, want string) {
 
 // A non-positive limit asks for drafts.list's default page, and a blank cursor
 // is not sent.
-func TestUnitDraftsListDefaults(t *testing.T) {
+func TestUnitDraftsListOmitsWhatIsNotSet(t *testing.T) {
 	client, form := captureForm(t, `{"ok":true,"drafts":[]}`)
-	if _, _, err := client.DraftsList(context.Background(), 0, false, "  "); err != nil {
+	if _, _, err := client.DraftsList(context.Background(), 20, false, "  "); err != nil {
 		t.Fatal(err)
 	}
-	if form.Get("limit") != "50" || form.Has("next_ts") || form.Has("is_active") {
+	if form.Get("limit") != "20" || form.Has("next_ts") || form.Has("is_active") {
 		t.Fatalf("list form = %v", form.Values)
 	}
 }

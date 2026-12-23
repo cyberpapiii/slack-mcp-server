@@ -17,8 +17,8 @@ import (
 )
 
 var (
-	ErrNoToken   = errors.New("no token")
-	ErrNoCookies = errors.New("no cookies")
+	errNoToken   = errors.New("no token")
+	errNoCookies = errors.New("no cookies")
 )
 
 // Value is a token and its cookies. The zero value is unusable; build one
@@ -37,19 +37,19 @@ func (v Value) Cookies() []*http.Cookie { return v.cookies }
 // alongside the browser session cookie.
 var clientTokenRE = regexp.MustCompile(`xoxc-[0-9]+-[0-9]+-[0-9]+-[0-9a-z]{64}`)
 
-func IsClientToken(tok string) bool { return clientTokenRE.MatchString(tok) }
+func isClientToken(tok string) bool { return clientTokenRE.MatchString(tok) }
 
 // New builds credentials from a token and, for xoxc tokens, the xoxd cookie
 // value. Non-client tokens (xoxp, xoxb) carry no cookies.
 func New(token string, cookie string) (Value, error) {
 	if token == "" {
-		return Value{}, ErrNoToken
+		return Value{}, errNoToken
 	}
-	if !IsClientToken(token) {
+	if !isClientToken(token) {
 		return Value{token: token}, nil
 	}
 	if cookie == "" {
-		return Value{}, ErrNoCookies
+		return Value{}, errNoCookies
 	}
 	return Value{
 		token: token,

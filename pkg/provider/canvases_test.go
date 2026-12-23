@@ -47,7 +47,7 @@ func (f *fakeCanvasSlack) GetFileInfoContext(context.Context, string, int, int) 
 
 func TestCanvasProviderUsesPublicCanvasAPIsTruthfully(t *testing.T) {
 	fake := &fakeCanvasSlack{file: &slack.File{ID: "F123", Title: "Plan", Filetype: "quip", PreviewPlainText: "preview", Permalink: "https://example.slack.com/docs/F123"}}
-	service := NewCanvasProvider(fake)
+	service := newCanvasProvider(fake)
 
 	id, err := service.CreateCanvas(context.Background(), CanvasCreateRequest{Title: "Plan", Markdown: "# Plan"})
 	require.NoError(t, err)

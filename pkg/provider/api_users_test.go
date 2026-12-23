@@ -15,8 +15,7 @@ import (
 )
 
 // fakeConnectFailureClient implements just enough of SlackAPI to exercise
-// fetchAndStoreUsers: GetUsersContext succeeds, but ClientUserBoot (which
-// backs GetSlackConnect) fails, mirroring what happens for OAuth tokens or a
+// fetchAndStoreUsers: GetUsersContext succeeds, but SharedDMUsers fails, mirroring what happens for OAuth tokens or a
 // degraded browser session.
 type fakeConnectFailureClient struct {
 	SlackAPI // embed interface to satisfy all methods; only override what we need
@@ -28,11 +27,11 @@ func (f *fakeConnectFailureClient) GetUsersContext(ctx context.Context, options 
 	return f.users, nil
 }
 
-func (f *fakeConnectFailureClient) ClientUserBoot(ctx context.Context) (*edge.ClientUserBootResponse, error) {
+func (f *fakeConnectFailureClient) SharedDMUsers(context.Context) ([]string, error) {
 	return nil, errors.New("client.userBoot: browser features unavailable")
 }
 
-// Connect enrichment is best-effort: ClientUserBoot failure must not leave
+// Connect enrichment is best-effort: SharedDMUsers failure must not leave
 // usersReady false or skip caching the standard user list.
 func TestUnitFetchAndStoreUsersSurvivesConnectFailure(t *testing.T) {
 	users := []slack.User{
@@ -59,17 +58,16 @@ func TestUnitFetchAndStoreUsersSurvivesConnectFailure(t *testing.T) {
 	assert.Equal(t, "U002", snapshot.UsersInv["bob"])
 }
 
-// connectBootClient answers client.userBoot with shared and unshared DMs and
-// records each users.info call.
+// connectBootClient answers SharedDMUsers and records each users.info call.
 type connectBootClient struct {
 	SlackAPI
 
-	boot  *edge.ClientUserBootResponse
-	calls [][]string
+	shared []string
+	calls  [][]string
 }
 
-func (c *connectBootClient) ClientUserBoot(context.Context) (*edge.ClientUserBootResponse, error) {
-	return c.boot, nil
+func (c *connectBootClient) SharedDMUsers(context.Context) ([]string, error) {
+	return c.shared, nil
 }
 
 func (c *connectBootClient) GetUsersInfoContext(_ context.Context, ids ...string) (*[]slack.User, error) {
@@ -90,9 +88,9 @@ func sharedIM(user string, shared bool) edge.Channel {
 // Slack Connect enrichment used to check the DMs against the previous users
 // snapshot, so a cold start asked users.info for every listed user too.
 func TestUnitSlackConnectUsersAsksOnlyForPeopleTheListLacked(t *testing.T) {
-	client := &connectBootClient{boot: &edge.ClientUserBootResponse{IMs: []edge.Channel{
+	client := &connectBootClient{shared: sharedDMUsers([]edge.Channel{
 		sharedIM("U1", true), sharedIM("U2", true), sharedIM("U2", true), sharedIM("U3", false), sharedIM("", true),
-	}}}
+	})}
 	ap := &ApiProvider{api: client, logger: zap.NewNop()}
 	ap.usersSnapshot.Store(newUsersCache(nil))
 
@@ -101,19 +99,14 @@ func TestUnitSlackConnectUsersAsksOnlyForPeopleTheListLacked(t *testing.T) {
 	assert.Equal(t, [][]string{{"U2"}}, client.calls)
 	require.Len(t, users, 1)
 	assert.Equal(t, "U2", users[0].ID)
-
-	client.boot = nil
-	users, err = ap.slackConnectUsers(context.Background(), nil)
-	require.NoError(t, err, "an empty boot answer is not a crash")
-	assert.Empty(t, users)
 }
 
 func TestUnitSlackConnectUsersBatchesUsersInfo(t *testing.T) {
-	ims := make([]edge.Channel, usersInfoBatch+1)
-	for i := range ims {
-		ims[i] = sharedIM(fmt.Sprintf("U%03d", i), true)
+	shared := make([]string, usersInfoBatch+1)
+	for i := range shared {
+		shared[i] = fmt.Sprintf("U%03d", i)
 	}
-	client := &connectBootClient{boot: &edge.ClientUserBootResponse{IMs: ims}}
+	client := &connectBootClient{shared: shared}
 	ap := &ApiProvider{api: client, logger: zap.NewNop()}
 
 	users, err := ap.slackConnectUsers(context.Background(), nil)

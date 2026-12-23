@@ -42,7 +42,7 @@ func (f *fakeMessageFilesClient) CompleteUploadExternalContext(_ context.Context
 }
 func TestUnitMessageFilesUploadRunsExternalPipelineOnce(t *testing.T) {
 	client := &fakeMessageFilesClient{}
-	result, err := NewMessageFilesProvider(client).Upload(context.Background(), FileUploadRequest{
+	result, err := newMessageFilesProvider(client).Upload(context.Background(), FileUploadRequest{
 		Filename: "proof.png", Title: "Proof", Data: []byte("png"), ChannelID: "C1",
 	})
 	require.NoError(t, err)
@@ -54,7 +54,7 @@ func TestUnitMessageFilesUploadRunsExternalPipelineOnce(t *testing.T) {
 
 func TestUnitMessageFilesUploadNeverCompletesAfterByteFailure(t *testing.T) {
 	client := &fakeMessageFilesClient{uploadErr: errors.New("timeout")}
-	_, err := NewMessageFilesProvider(client).Upload(context.Background(), FileUploadRequest{Filename: "a.txt", Data: []byte("x")})
+	_, err := newMessageFilesProvider(client).Upload(context.Background(), FileUploadRequest{Filename: "a.txt", Data: []byte("x")})
 	require.Error(t, err)
 	assert.Equal(t, []string{"get", "bytes"}, client.calls)
 }

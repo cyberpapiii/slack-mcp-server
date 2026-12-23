@@ -15,8 +15,8 @@ import (
 )
 
 type UsersCache struct {
-	Users    map[string]slack.User `json:"users"`
-	UsersInv map[string]string     `json:"users_inv"`
+	Users    map[string]slack.User
+	UsersInv map[string]string
 	search   []userSearchEntry
 }
 
@@ -244,24 +244,20 @@ func (ap *ApiProvider) fetchAndStoreUsers(ctx context.Context) error {
 // slackConnectUsers returns the people in the browser session's shared DMs
 // that users.list did not return: Slack Connect users from other workspaces.
 func (ap *ApiProvider) slackConnectUsers(ctx context.Context, listed []slack.User) ([]slack.User, error) {
-	boot, err := ap.api.ClientUserBoot(ctx)
+	shared, err := ap.api.SharedDMUsers(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("client.userBoot: %w", err)
-	}
-	if boot == nil {
-		return nil, nil
 	}
 	known := make(map[string]bool, len(listed))
 	for _, u := range listed {
 		known[u.ID] = true
 	}
 	var missing []string
-	for _, im := range boot.IMs {
-		if (!im.IsShared && !im.IsExtShared) || im.User == "" || known[im.User] {
-			continue
+	for _, id := range shared {
+		if !known[id] {
+			known[id] = true
+			missing = append(missing, id)
 		}
-		known[im.User] = true
-		missing = append(missing, im.User)
 	}
 	users, err := ap.fetchUsersInfoInBatches(ctx, missing)
 	if err != nil {

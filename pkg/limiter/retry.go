@@ -78,7 +78,7 @@ func attempt[T any](ctx context.Context, l *Lane, n int, fn func() (T, error)) (
 
 func retry[T any](ctx context.Context, l *Lane, maxRetries int, logger *zap.Logger, fn func() (T, error)) (T, error) {
 	if l == nil {
-		l = NewLane(nil)
+		l = newLane(nil)
 	}
 	for n := 0; ; n++ {
 		result, err := attempt(ctx, l, n, fn)

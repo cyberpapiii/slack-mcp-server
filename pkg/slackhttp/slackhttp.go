@@ -26,13 +26,13 @@ import (
 	"github.com/slack-go/slack"
 )
 
-// MaxResponseBytes caps every response body read here. client.userBoot on a
+// maxResponseBytes caps every response body read here. client.userBoot on a
 // large workspace runs to several megabytes, so the cap sits well above it.
-const MaxResponseBytes = 64 << 20
+const maxResponseBytes = 64 << 20
 
-// DefaultRetryAfter covers 429 responses whose Retry-After header is missing
+// defaultRetryAfter covers 429 responses whose Retry-After header is missing
 // or unparsable, so callers still see a retryable RateLimitedError.
-const DefaultRetryAfter = 5 * time.Second
+const defaultRetryAfter = 5 * time.Second
 
 type Doer interface {
 	Do(*http.Request) (*http.Response, error)
@@ -64,18 +64,18 @@ func Post(ctx context.Context, client Doer, req Request) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, MaxResponseBytes))
-		if limited := RateLimited(resp); limited != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
+		if limited := rateLimited(resp); limited != nil {
 			return nil, limited
 		}
 		return nil, slack.StatusCodeError{Code: resp.StatusCode, Status: resp.Status}
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(body) > MaxResponseBytes {
-		return nil, fmt.Errorf("slack response exceeds %d bytes", MaxResponseBytes)
+	if len(body) > maxResponseBytes {
+		return nil, fmt.Errorf("slack response exceeds %d bytes", maxResponseBytes)
 	}
 	return body, nil
 }
@@ -145,15 +145,15 @@ func Call(ctx context.Context, client Doer, req Request, v any) error {
 	return Decode(body, v)
 }
 
-// RateLimited converts a 429 response into slack.RateLimitedError carrying
+// rateLimited converts a 429 response into slack.RateLimitedError carrying
 // the server's Retry-After; nil for every other status.
-func RateLimited(resp *http.Response) *slack.RateLimitedError {
+func rateLimited(resp *http.Response) *slack.RateLimitedError {
 	if resp.StatusCode != http.StatusTooManyRequests {
 		return nil
 	}
 	secs, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After")))
 	if err != nil || secs < 0 {
-		return &slack.RateLimitedError{RetryAfter: DefaultRetryAfter}
+		return &slack.RateLimitedError{RetryAfter: defaultRetryAfter}
 	}
 	return &slack.RateLimitedError{RetryAfter: time.Duration(secs) * time.Second}
 }

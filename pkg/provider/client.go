@@ -22,7 +22,7 @@ type SlackAPI interface {
 	LeaveConversationContext(ctx context.Context, channelID string) (bool, error)
 	GetConversationsContext(ctx context.Context, params *slack.GetConversationsParameters) ([]slack.Channel, string, error)
 
-	ClientUserBoot(ctx context.Context) (*edge.ClientUserBootResponse, error)
+	SharedDMUsers(ctx context.Context) ([]string, error)
 	ClientCounts(ctx context.Context) (UnreadCounts, error)
 	ActivityFeed(ctx context.Context, limit int) ([]ActivityEntry, error)
 	ActivityMarkRead(ctx context.Context, itemType, feedTs, key string) error

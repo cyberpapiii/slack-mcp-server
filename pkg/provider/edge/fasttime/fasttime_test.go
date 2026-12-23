@@ -89,7 +89,7 @@ func TestInt2ts(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := Int2TS(tt.args.ts); got != tt.want {
+			if got := int2TS(tt.args.ts); got != tt.want {
 				t.Errorf("Int642TS() = %v, want %v", got, tt.want)
 			}
 		})
@@ -122,7 +122,7 @@ func BenchmarkInt2Ts(b *testing.B) {
 	var s string
 
 	for b.Loop() {
-		s = Int2TS(1638494510037400)
+		s = int2TS(1638494510037400)
 	}
 	if s != "1638494510.037400" {
 		b.Errorf("Expected 1638494510.037400, got %s", s)

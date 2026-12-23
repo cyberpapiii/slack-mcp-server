@@ -50,12 +50,12 @@ type MessageMutation struct {
 // whose GetMessage it serves as is.
 type MessageFilesProvider struct{ MessageFilesClient }
 
-func NewMessageFilesProvider(client MessageFilesClient) *MessageFilesProvider {
+func newMessageFilesProvider(client MessageFilesClient) *MessageFilesProvider {
 	return &MessageFilesProvider{client}
 }
 
 func (ap *ApiProvider) MessageFiles() *MessageFilesProvider {
-	return NewMessageFilesProvider(ap.WebAPI())
+	return newMessageFilesProvider(ap.WebAPI())
 }
 
 func (p *MessageFilesProvider) Upload(ctx context.Context, request FileUploadRequest) (UploadedFile, error) {

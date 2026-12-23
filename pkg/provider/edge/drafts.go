@@ -29,9 +29,6 @@ type draftsResponse struct {
 	NextTS string  `json:"next_ts,omitempty"`
 }
 
-// draftsListDefaultLimit is what DraftsList asks for when limit is not positive.
-const draftsListDefaultLimit = 50
-
 type draftsListForm struct {
 	Limit    int    `json:"limit"`
 	IsActive bool   `json:"is_active,omitempty"`
@@ -40,9 +37,6 @@ type draftsListForm struct {
 }
 
 func (cl *Client) DraftsList(ctx context.Context, limit int, activeOnly bool, cursor string) ([]Draft, string, error) {
-	if limit <= 0 {
-		limit = draftsListDefaultLimit
-	}
 	form := draftsListForm{
 		Limit:           limit,
 		IsActive:        activeOnly,

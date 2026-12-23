@@ -76,7 +76,7 @@ func (ap *ApiProvider) StartCaches(skip bool, onReady func()) {
 	if skip {
 		message = "Cache loading disabled via --no-cache flag"
 	}
-	ap.logger.Info(message, zap.String("context", "console"))
+	ap.logger.Info(message)
 }
 
 func (ap *ApiProvider) runCacheLifecycle(ctx context.Context, onReady func()) {
@@ -87,9 +87,9 @@ func (ap *ApiProvider) runCacheLifecycle(ctx context.Context, onReady func()) {
 			onReady()
 			go ap.runCacheRevalidation(ctx)
 			if attempt > 1 {
-				ap.logger.Info("Cache warm-up succeeded after retry", zap.String("context", "console"), zap.Int("attempt", attempt))
+				ap.logger.Info("Cache warm-up succeeded after retry", zap.Int("attempt", attempt))
 			} else {
-				ap.logger.Info("Slack MCP Server is fully ready", zap.String("context", "console"))
+				ap.logger.Info("Slack MCP Server is fully ready")
 			}
 			return
 		}
@@ -99,21 +99,18 @@ func (ap *ApiProvider) runCacheLifecycle(ctx context.Context, onReady func()) {
 		case attempt < warmupFastAttempts:
 			delay = warmupRetryDelay
 			ap.logger.Warn("Cache warm-up incomplete, retrying",
-				zap.String("context", "console"),
 				zap.Int("attempt", attempt),
 				zap.Error(err),
 				zap.Duration("next_retry_in", delay),
 			)
 		case attempt == warmupFastAttempts:
 			ap.logger.Error("Cache warm-up failed after retries; cache-dependent tools will not be available until a background retry succeeds",
-				zap.String("context", "console"),
 				zap.Int("attempts", warmupFastAttempts),
 				zap.Duration("slow_retry_every", delay),
 				zap.Error(err),
 			)
 		default:
 			ap.logger.Info("Background cache warm-up retry",
-				zap.String("context", "console"),
 				zap.Int("attempt", attempt),
 				zap.Error(err),
 			)
@@ -133,13 +130,12 @@ func (ap *ApiProvider) runCacheLifecycle(ctx context.Context, onReady func()) {
 // background refresh budget. A failure is logged; the caller retries.
 func (ap *ApiProvider) warmCaches(ctx context.Context) {
 	for _, c := range ap.caches() {
-		ap.logger.Info("Caching "+c.what+" collection...", zap.String("context", "console"))
-		loadCtx, cancel := context.WithTimeout(ctx, ap.backgroundRefreshTimeout)
+		ap.logger.Info("Caching " + c.what + " collection...")
+		loadCtx, cancel := context.WithTimeout(ctx, backgroundRefreshTimeout)
 		err := c.load(loadCtx)
 		cancel()
 		if err != nil {
 			ap.logger.Error("Cache warm-up failed; server continues with degraded cache",
-				zap.String("context", "console"),
 				zap.String("cache", c.what),
 				zap.Error(err),
 			)
@@ -175,7 +171,7 @@ func (ap *ApiProvider) revalidateCaches(ctx context.Context) {
 			continue
 		}
 		ap.logger.Info("Refreshing cache past its TTL", zap.String("cache", c.what), zap.Duration("ttl", ap.cacheTTL))
-		fetchCtx, cancel := context.WithTimeout(ctx, ap.backgroundRefreshTimeout)
+		fetchCtx, cancel := context.WithTimeout(ctx, backgroundRefreshTimeout)
 		err := c.flight.do(fetchCtx, c.fetch)
 		cancel()
 		if err != nil {

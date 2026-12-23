@@ -19,7 +19,7 @@ import (
 // Upper bound for one cache warm-up or background refresh, so an orphaned
 // goroutine cannot hold Slack rate-limit budget forever. Large workspaces need
 // most of it cold.
-const defaultBackgroundRefreshTimeout = 15 * time.Minute
+const backgroundRefreshTimeout = 15 * time.Minute
 
 var AllChanTypes = []string{MpIMChanType, IMChanType, PubChanType, PrivateChanType}
 
@@ -51,9 +51,6 @@ type ApiProvider struct {
 
 	cacheTTL           time.Duration
 	minRefreshInterval time.Duration
-
-	// Test-overridable; production always uses defaultBackgroundRefreshTimeout.
-	backgroundRefreshTimeout time.Duration
 
 	usersSnapshot  atomic.Pointer[UsersCache] // immutable snapshot; atomic load, no copy
 	usersCachePath string
@@ -181,7 +178,6 @@ func newFromCredentials(creds CredentialConfig, env environment, logger *zap.Log
 		}
 
 		logger.Info("Using Bot token authentication",
-			zap.String("context", "console"),
 			zap.String("token_type", "xoxb"),
 		)
 
@@ -262,7 +258,6 @@ func newProvider(authProvider slackcreds.Value, creds CredentialConfig, cache ca
 	ap.ctx, ap.cancel = context.WithCancel(context.Background())
 	ap.cacheTTL = cache.ttl
 	ap.minRefreshInterval = cache.minRefreshInterval
-	ap.backgroundRefreshTimeout = defaultBackgroundRefreshTimeout
 	ap.usersCachePath = usersCache
 	ap.channelsCachePath = channelsCache
 	ap.usersSnapshot.Store(newUsersCache(nil))

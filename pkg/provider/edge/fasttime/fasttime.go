@@ -30,10 +30,10 @@ func (t Time) SlackString() string {
 	if time.Time(t).IsZero() {
 		return ""
 	}
-	return Int2TS(time.Time(t).UnixMicro())
+	return int2TS(time.Time(t).UnixMicro())
 }
 
-var ErrNotATimestamp = errors.New("not a slack timestamp")
+var errNotATimestamp = errors.New("not a slack timestamp")
 
 // TS2int converts a slack timestamp to an int64 by stripping the dot and
 // converting the string to an int64.  It is useful for fast comparison.
@@ -43,12 +43,12 @@ func TS2int(ts string) (int64, error) {
 	}
 	i := strings.IndexByte(ts, '.')
 	if i == -1 {
-		return 0, fmt.Errorf("%w: %q", ErrNotATimestamp, ts)
+		return 0, fmt.Errorf("%w: %q", errNotATimestamp, ts)
 	}
 	return strconv.ParseInt(ts[:i]+ts[i+1:], 10, 64)
 }
 
-func Int2TS(ts int64) string {
+func int2TS(ts int64) string {
 	const cut = 6
 	s := strconv.FormatInt(ts, 10)
 	l := len(s)

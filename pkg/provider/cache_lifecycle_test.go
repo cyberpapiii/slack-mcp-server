@@ -10,7 +10,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/korotovsky/slack-mcp-server/pkg/provider/edge"
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,7 +29,7 @@ func (c *countingCacheClient) GetUsersContext(context.Context, ...slack.GetUsers
 	return []slack.User{{ID: "U1", Name: "one"}}, nil
 }
 
-func (c *countingCacheClient) ClientUserBoot(context.Context) (*edge.ClientUserBootResponse, error) {
+func (c *countingCacheClient) SharedDMUsers(context.Context) ([]string, error) {
 	return nil, errors.New("no browser session in this test")
 }
 
@@ -51,13 +50,12 @@ func newRevalidateProvider(t *testing.T, client SlackAPI) *ApiProvider {
 	t.Helper()
 	dir := t.TempDir()
 	ap := &ApiProvider{
-		api:                      client,
-		logger:                   zap.NewNop(),
-		ctx:                      context.Background(),
-		cacheTTL:                 24 * time.Hour,
-		backgroundRefreshTimeout: time.Minute,
-		usersCachePath:           filepath.Join(dir, "users.json"),
-		channelsCachePath:        filepath.Join(dir, "channels.json"),
+		api:               client,
+		logger:            zap.NewNop(),
+		ctx:               context.Background(),
+		cacheTTL:          24 * time.Hour,
+		usersCachePath:    filepath.Join(dir, "users.json"),
+		channelsCachePath: filepath.Join(dir, "channels.json"),
 	}
 	ap.usersSnapshot.Store(newUsersCache(nil))
 	ap.channelsSnapshot.Store(newChannelsCache(0))
@@ -111,7 +109,7 @@ func (c *usersFirstClient) GetUsersContext(context.Context, ...slack.GetUsersOpt
 	return []slack.User{{ID: "U1", Name: "one"}}, nil
 }
 
-func (c *usersFirstClient) ClientUserBoot(context.Context) (*edge.ClientUserBootResponse, error) {
+func (c *usersFirstClient) SharedDMUsers(context.Context) ([]string, error) {
 	return nil, errors.New("no browser session in this test")
 }
 

@@ -44,9 +44,7 @@ func TestUnitServicesFollowClientRotation(t *testing.T) {
 			ap := before.provider(ModeUserOAuth)
 			call := tt.build(ap)
 
-			ap.client.oauthClientMu.Lock()
-			ap.client.slackClient = after.web("xoxp-rotated")
-			ap.client.oauthClientMu.Unlock()
+			rotateTo(ap.WebAPI(), after.web("xoxp-rotated"))
 
 			require.NoError(t, call())
 			assert.Empty(t, before.recorded(), "the pre-rotation client must not be used after rotation")
