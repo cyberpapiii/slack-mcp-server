@@ -105,18 +105,17 @@ const (
 	AnyToken       Requirement = iota
 	UserToken                  // any token that is not a bot token
 	UserOAuth                  // a user OAuth token
-	BrowserSession             // a configured Slack browser session (xoxc/xoxd)
+	BrowserSession             // a configured Slack browser session (xoxc/xoxd), healthy or not
 )
 
 // Credentials is what the running server holds, as a Requirement reads it.
 type Credentials interface {
-	UserToken() bool      // any token that is not a bot token
-	UserOAuth() bool      // a user OAuth token
-	BrowserSession() bool // a configured browser session, healthy or not
+	UserToken() bool
+	UserOAuth() bool
+	BrowserSession() bool
 }
 
 type requirement struct {
-	name string
 	// missing is the availability state and error code when the running
 	// credentials cannot meet the requirement.
 	missing string
@@ -128,13 +127,11 @@ type requirement struct {
 }
 
 var requirements = [...]requirement{
-	AnyToken:       {name: "any_token", met: func(Credentials) bool { return true }},
-	UserToken:      {name: "user_token", missing: "user_token_required", met: Credentials.UserToken},
-	UserOAuth:      {name: "user_oauth", missing: "user_oauth_required", met: Credentials.UserOAuth},
-	BrowserSession: {name: "browser_session", missing: "browser_session_required", degrades: true, met: Credentials.BrowserSession},
+	AnyToken:       {met: func(Credentials) bool { return true }},
+	UserToken:      {missing: "user_token_required", met: Credentials.UserToken},
+	UserOAuth:      {missing: "user_oauth_required", met: Credentials.UserOAuth},
+	BrowserSession: {missing: "browser_session_required", degrades: true, met: Credentials.BrowserSession},
 }
-
-func (r Requirement) String() string { return requirements[r].name }
 
 // Met reports whether creds meet the requirement. A configured browser
 // session meets BrowserSession even while degraded.
@@ -276,7 +273,6 @@ func Lookup(name string) (Tool, bool) {
 	return Tool{}, false
 }
 
-// Names lists every tool, sorted.
 func Names() []string {
 	return names(func(Tool) bool { return true })
 }

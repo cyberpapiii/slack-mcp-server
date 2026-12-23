@@ -130,31 +130,25 @@ func (t *uTLSTransport) roundTrip(req *http.Request) (*http.Response, error) {
 		}
 		conn = tlsConn
 
-		if uconn, ok := tlsConn.(*utls.UConn); ok {
-			alpn := uconn.ConnectionState().NegotiatedProtocol
-
-			t.logger.Debug("Negotiated protocol", zap.String("protocol", alpn))
-
-			if alpn == "h2" {
-				clientConn, err := t.http2Transport.NewClientConn(conn)
-				if err != nil {
-					return fail(fmt.Errorf("HTTP/2 client connection error: %w", err))
-				}
-				t.logger.Debug("Using HTTP/2 transport for request", zap.String("request", req.URL.String()))
-				resp, err := clientConn.RoundTrip(req)
-				if err != nil {
-					clientConn.Close()
-					return fail(err)
-				}
-				resp.Body = &closeAfterBody{ReadCloser: resp.Body, close: func() error {
-					err := clientConn.Close()
-					_ = closeConn()
-					return err
-				}}
-				return resp, nil
+		if tlsConn.ConnectionState().NegotiatedProtocol == "h2" {
+			clientConn, err := t.http2Transport.NewClientConn(conn)
+			if err != nil {
+				return fail(fmt.Errorf("HTTP/2 client connection error: %w", err))
 			}
-			t.logger.Debug("Using HTTP/1.1 transport for request", zap.String("request", req.URL.String()))
+			t.logger.Debug("Using HTTP/2 transport for request", zap.String("request", req.URL.String()))
+			resp, err := clientConn.RoundTrip(req)
+			if err != nil {
+				clientConn.Close()
+				return fail(err)
+			}
+			resp.Body = &closeAfterBody{ReadCloser: resp.Body, close: func() error {
+				err := clientConn.Close()
+				_ = closeConn()
+				return err
+			}}
+			return resp, nil
 		}
+		t.logger.Debug("Using HTTP/1.1 transport for request", zap.String("request", req.URL.String()))
 	}
 
 	if err := req.Write(conn); err != nil {
@@ -185,7 +179,7 @@ func (c *closeAfterBody) Close() error {
 	return err
 }
 
-func (t *uTLSTransport) establishTLS(ctx context.Context, conn net.Conn, serverName string) (net.Conn, error) {
+func (t *uTLSTransport) establishTLS(ctx context.Context, conn net.Conn, serverName string) (*utls.UConn, error) {
 	config := t.tlsConfig.Clone()
 	config.ServerName = serverName
 
@@ -194,8 +188,7 @@ func (t *uTLSTransport) establishTLS(ctx context.Context, conn net.Conn, serverN
 
 	tlsConn := utls.UClient(conn, config, t.clientHelloID)
 
-	err := tlsConn.HandshakeContext(ctx)
-	if err != nil {
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		t.logger.Debug("uTLS handshake failed", zap.Error(err))
 		return nil, err
 	}
@@ -253,10 +246,6 @@ func detectBrowserFromUserAgent(userAgent string) utls.ClientHelloID {
 	if strings.Contains(ua, "safari/") &&
 		(!strings.Contains(ua, "chrome/") || strings.Contains(ua, "version/")) {
 		return utls.HelloSafari_Auto
-	}
-
-	if strings.Contains(ua, "chrome/") {
-		return utls.HelloChrome_Auto
 	}
 
 	return utls.HelloChrome_Auto

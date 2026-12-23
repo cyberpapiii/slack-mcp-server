@@ -162,7 +162,7 @@ func runLogin(args []string) error {
 		}
 		record, err := oauthcred.ExchangeCode(
 			ctx, httpClient, options.clientID, options.clientSecret, result.code,
-			result.state, defaultRedirectURI, authorization, time.Now().UTC(),
+			result.state, authorization,
 		)
 		if err == nil {
 			err = saveAuthorizedCredential(ctx, httpClient, options, scopes, record)
@@ -186,8 +186,8 @@ func parseLoginOptions(args []string) (loginOptions, error) {
 	flags.StringVar(&options.clientID, "client-id", os.Getenv(oauthcred.EnvClientID), "Slack app client ID")
 	options.clientSecret = os.Getenv(oauthcred.EnvClientSecret)
 	account := accountFlag(flags)
-	flags.StringVar(&options.teamID, "team", os.Getenv("SLACK_MCP_OAUTH_TEAM_ID"), "expected Slack team ID")
-	flags.StringVar(&options.userID, "user", os.Getenv("SLACK_MCP_OAUTH_USER_ID"), "expected Slack user ID")
+	flags.StringVar(&options.teamID, "team", os.Getenv(oauthcred.EnvTeamID), "expected Slack team ID")
+	flags.StringVar(&options.userID, "user", os.Getenv(oauthcred.EnvUserID), "expected Slack user ID")
 	options.tools.register(flags)
 	flags.BoolVar(&options.replace, "replace", false, "replace existing credential after exact identity validation")
 	flags.BoolVar(&options.noOpen, "no-open", false, "print authorization URL without opening browser")
@@ -222,9 +222,6 @@ func (t toolSelection) scopes() ([]string, error) {
 }
 
 func buildAuthorizationURL(clientID, teamID string, scopes []string, authorization *oauthcred.PKCE) (string, error) {
-	if authorization == nil {
-		return "", errors.New("PKCE authorization is required")
-	}
 	target, err := url.Parse("https://" + slackhttp.SlackDomain() + "/oauth/v2/authorize")
 	if err != nil {
 		return "", err
@@ -236,9 +233,7 @@ func buildAuthorizationURL(clientID, teamID string, scopes []string, authorizati
 	query.Set("state", authorization.State)
 	query.Set("code_challenge", authorization.Challenge)
 	query.Set("code_challenge_method", "S256")
-	if teamID != "" {
-		query.Set("team", teamID)
-	}
+	query.Set("team", teamID)
 	target.RawQuery = query.Encode()
 	return target.String(), nil
 }

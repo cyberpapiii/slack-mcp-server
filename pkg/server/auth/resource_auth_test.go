@@ -19,7 +19,7 @@ func TestUnitResourceMiddlewareRequiresTheAPIKey(t *testing.T) {
 		read = true
 		return nil, nil
 	}
-	guarded := BuildResourceMiddleware("http", zap.NewNop())(next)
+	guarded := AccessFromEnv("http").ResourceMiddleware(zap.NewNop())(next)
 
 	_, err := guarded(withToken("Bearer wrong"), mcp.ReadResourceRequest{})
 	require.EqualError(t, err, "unauthorized")
@@ -30,7 +30,7 @@ func TestUnitResourceMiddlewareRequiresTheAPIKey(t *testing.T) {
 	assert.True(t, read)
 
 	read = false
-	_, err = BuildResourceMiddleware("stdio", zap.NewNop())(next)(context.Background(), mcp.ReadResourceRequest{})
+	_, err = AccessFromEnv("stdio").ResourceMiddleware(zap.NewNop())(next)(context.Background(), mcp.ReadResourceRequest{})
 	require.NoError(t, err)
 	assert.True(t, read, "stdio needs no key")
 }

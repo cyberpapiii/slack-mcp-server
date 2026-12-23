@@ -21,8 +21,7 @@ const KeychainService = "slack-mcp-server.oauth"
 var ErrNotFound = errors.New("OAuth credential not found")
 
 type KeychainStore struct {
-	Service  string
-	Account  string
+	account  string
 	keychain keychain.Store
 }
 
@@ -32,14 +31,13 @@ func NewKeychainStore(account string) (*KeychainStore, error) {
 		return nil, errors.New("Keychain account is required")
 	}
 	return &KeychainStore{
-		Service:  KeychainService,
-		Account:  account,
+		account:  account,
 		keychain: keychain.Platform(),
 	}, nil
 }
 
 func (s *KeychainStore) Load(ctx context.Context) (Record, error) {
-	raw, err := s.keychain.Read(ctx, s.Service, s.Account)
+	raw, err := s.keychain.Read(ctx, KeychainService, s.account)
 	if err != nil {
 		if errors.Is(err, keychain.ErrNotFound) {
 			return Record{}, fmt.Errorf("%w: macOS Keychain item does not exist", ErrNotFound)
@@ -77,14 +75,14 @@ func (s *KeychainStore) SaveIfGeneration(ctx context.Context, expected uint64, r
 		return errors.New("encode OAuth credential")
 	}
 	// Keychain errors are replaced wholesale because they may carry item data.
-	if err := s.keychain.Write(ctx, s.Service, s.Account, raw); err != nil {
+	if err := s.keychain.Write(ctx, KeychainService, s.account, raw); err != nil {
 		return errors.New("save OAuth credential to macOS Keychain")
 	}
 	return nil
 }
 
 func (s *KeychainStore) Delete(ctx context.Context) error {
-	if err := s.keychain.Delete(ctx, s.Service, s.Account); err != nil {
+	if err := s.keychain.Delete(ctx, KeychainService, s.account); err != nil {
 		return errors.New("delete OAuth credential from macOS Keychain")
 	}
 	return nil

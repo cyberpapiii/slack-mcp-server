@@ -1,6 +1,6 @@
 # Slack MCP Server
 
-Model Context Protocol (MCP) server for Slack workspaces. A fork of [korotovsky/slack-mcp-server](https://github.com/korotovsky/slack-mcp-server) that is self-contained (it does not use Slack's official MCP), serves 69 tools, and is tuned for agents: compact CSV output, preset allowlists, and per-channel write gates. Stdio, SSE and HTTP transports; OAuth (`xoxp`), bot (`xoxb`), or browser-session (`xoxc`/`xoxd`) auth; Enterprise Grid workspaces.
+Model Context Protocol (MCP) server for Slack workspaces. A fork of [korotovsky/slack-mcp-server](https://github.com/korotovsky/slack-mcp-server) that is self-contained (it does not use Slack's official MCP), serves 73 tools, and is tuned for agents: compact CSV output, preset allowlists, and per-channel write gates. Stdio, SSE and HTTP transports; OAuth (`xoxp`), bot (`xoxb`), or browser-session (`xoxc`/`xoxd`) auth; Enterprise Grid workspaces.
 
 What the server does:
 - **Stealth and OAuth modes**: browser session tokens need no app install; OAuth tokens can be stored in macOS Keychain and rotate automatically ([auth setup](docs/01-authentication-setup.md)).
@@ -21,6 +21,10 @@ Which tools register is decided by one list: `SLACK_MCP_ENABLED_TOOLS` (or `--en
 |--------|-------|------------|
 | `legacy-full` (default) | 73 | Every tool, including every write tool. |
 | `daily-power` | 17 | Read-only: unreads, Activity, Saved, drafts, canvases, lists, DND, emoji, user groups, profiles, semantic search, `slack_auth_status`. |
+| `triage` | 7 | Read-only: unreads, Activity, Saved, my channels, single messages and threads. |
+| `research` | 9 | Read-only: message search, history, threads, users, channels, files, canvases. |
+| `communication` | 9 | Find people and channels, read threads, draft, post, upload and react. |
+| `workspace` | 7 | Read-only: channels, users and user groups. |
 
 The 73 tools by family:
 
@@ -99,10 +103,11 @@ Fetches a CSV directory of all users in the workspace.
 | `SLACK_MCP_XOXC_TOKEN` / `SLACK_MCP_XOXD_TOKEN` | | Browser session token and `d` cookie. Required for unreads, Activity, Saved and drafts; may be set alongside xoxp. |
 | `SLACK_MCP_OAUTH_KEYCHAIN_ACCOUNT` | | macOS Keychain item holding a rotating OAuth credential written by `slack-mcp-auth login`. Replaces `SLACK_MCP_XOXP_TOKEN`. |
 | `SLACK_MCP_OAUTH_CLIENT_ID` / `SLACK_MCP_OAUTH_CLIENT_SECRET` | | Slack app credentials used to refresh the Keychain credential. Secret is optional for PKCE public clients. |
+| `SLACK_MCP_OAUTH_TEAM_ID` / `SLACK_MCP_OAUTH_USER_ID` | | Read by `slack-mcp-auth login` only: defaults for `--team` and `--user`, the workspace and user the login must belong to. |
 | `SLACK_MCP_BROWSER_KEYCHAIN_ACCOUNT` | | macOS Keychain item holding xoxc/xoxd; an alternative to the two env vars. |
 | `SLACK_MCP_ENABLED_TOOLS` | unset | Comma-separated allowlist. When set it alone decides which tools register. |
-| `SLACK_MCP_TOOL_PRESET` | `legacy-full` | `legacy-full` (every tool) or `daily-power` (read-only); used when `SLACK_MCP_ENABLED_TOOLS` is unset. |
-| `SLACK_MCP_ADD_MESSAGE_TOOL` | unset = every channel | Channel allow/block list for `conversations_add_message`, `messages_schedule`, `messages_update`, `messages_delete`, `pins_add`, `pins_remove`: `C1,C2` = only those; `!C1,!C2` = all except those. It does not enable or disable tools. |
+| `SLACK_MCP_TOOL_PRESET` | `legacy-full` | `legacy-full` (every tool, including writes), `daily-power`, `triage`, `research`, `communication` or `workspace` (see [Tools](#tools)); used when `SLACK_MCP_ENABLED_TOOLS` is unset. |
+| `SLACK_MCP_ADD_MESSAGE_TOOL` | unset = every channel | Channel allow/block list for `conversations_add_message`, `files_upload`, `messages_schedule`, `messages_update`, `messages_delete`, `pins_add`, `pins_remove`: `C1,C2` = only those; `!C1,!C2` = all except those. It does not enable or disable tools. |
 | `SLACK_MCP_REACTION_TOOL` | unset = every channel | Same shape, for `reactions_add` / `reactions_remove`. |
 | `SLACK_MCP_CHANNEL_MANAGEMENT_TOOL` | unset = every channel | Same shape, for `channels_rename`, `channels_set_topic`, `channels_set_purpose`, `channels_archive`. |
 | `SLACK_MCP_ADD_MESSAGE_MARK` | unset | `true` marks a conversation read after posting to it. |

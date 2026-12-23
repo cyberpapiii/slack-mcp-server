@@ -59,7 +59,7 @@ User,Channel,Text,Time,MsgID,ThreadTs,Reactions,AttachmentIDs,Files
 
 Which tools register is decided only by `SLACK_MCP_ENABLED_TOOLS` (or the `SLACK_MCP_TOOL_PRESET` fallback). Three write families also honor a per-call channel allow/block list (`AGENTS.md` "Tool surface"):
 
-- `SLACK_MCP_ADD_MESSAGE_TOOL`: posting, message lifecycle and pins
+- `SLACK_MCP_ADD_MESSAGE_TOOL`: posting, file uploads, message lifecycle and pins
 - `SLACK_MCP_REACTION_TOOL`: reactions
 - `SLACK_MCP_CHANNEL_MANAGEMENT_TOOL`: rename/topic/purpose/archive
 
@@ -68,13 +68,13 @@ Which tools register is decided only by `SLACK_MCP_ENABLED_TOOLS` (or the `SLACK
 Best for inbox review, search, and channel discovery without posting.
 
 ```toml
-SLACK_MCP_ENABLED_TOOLS = "slack_auth_status,conversations_history,conversations_replies,conversations_get_message,conversations_search_messages,conversations_mark,channels_list,channels_me,channels_starred,conversations_unreads,reactions_get,users_search,files_list,usergroups_list,activity_unreads,saved_list"
+SLACK_MCP_ENABLED_TOOLS = "slack_auth_status,conversations_history,conversations_replies,conversations_get_message,conversations_search_messages,channels_list,channels_me,channels_starred,conversations_unreads,reactions_get,users_search,files_list,usergroups_list,activity_unreads,saved_list"
 ```
 
-## Preset: daily power (default)
+## Preset: daily power
 
-The safe custom-only default. It exposes typed read tools that require no
-confirmation. Mutation tools remain hidden.
+The safe choice; it is not the default. It exposes typed read tools that
+require no confirmation. Mutation tools remain hidden.
 
 ```toml
 SLACK_MCP_TOOL_PRESET = "daily-power"
@@ -91,8 +91,8 @@ same Slack team and user, and cancellation leaves Slack unchanged.
 
 ## Preset: legacy full
 
-Power-user preset with all 73 tools implemented by this custom server. It does
-not use Slack's official MCP.
+The default: all 73 tools implemented by this custom server, including every
+write. It does not use Slack's official MCP.
 
 ```toml
 SLACK_MCP_TOOL_PRESET = "legacy-full"
@@ -109,8 +109,8 @@ SLACK_MCP_ENABLED_TOOLS = "slack_auth_status,conversations_history,conversations
 ## Troubleshooting
 
 1. Call **`slack_auth_status`**. It confirms user/channel cache readiness and xoxc/xoxd browser session health.
-2. If caches are not ready, wait for warm-up (up to 3 attempts, 30s apart) or restart Plug.
-3. Unreads, Activity, Saved, and Draft tools require browser session tokens; refresh Slack in the browser and restart Plug if degraded.
+2. If caches are not ready, wait. Warm-up tries 3 times, 30s apart, then every 5 minutes until it succeeds, and the tools that need it appear by themselves. Restarting Plug's `slack` server only forces an immediate retry.
+3. Unreads, Activity, Saved, and Draft tools require browser session tokens. Beside OAuth, a degraded session is re-probed every 5 minutes: update the browser Keychain item with fresh tokens and the tools recover without a restart. New tokens in environment variables need a restart.
 
 ## Focused profiles
 

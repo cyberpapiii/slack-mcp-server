@@ -9,7 +9,7 @@ cd "$(git rev-parse --show-toplevel)"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/src" "$work/home"
-git archive HEAD -- go.mod go.sum Makefile cmd pkg scripts/protocol-check.py | tar -x -C "$work/src"
+git archive HEAD -- go.mod go.sum Makefile README.md cmd pkg scripts/protocol-check.py | tar -x -C "$work/src"
 cd "$work/src"
 cp go.mod "$work/go.mod"
 cp go.sum "$work/go.sum"
@@ -47,9 +47,7 @@ print("Direct patch upgrades:", len(requests))
 PYTHON
 go mod tidy
 go mod verify
-make NPM_VERSION=isolated lint
-make NPM_VERSION=isolated test
-make NPM_VERSION=isolated test-protocol BASELINE="$work/baseline"
+make check BASELINE="$work/baseline"
 if cmp -s go.mod "$work/go.mod" && cmp -s go.sum "$work/go.sum"; then
   echo "No patch changes."
 else

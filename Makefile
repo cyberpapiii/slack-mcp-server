@@ -27,11 +27,11 @@ NPM_VERSION = $(shell git describe --tags --always | sed 's/^v//' | cut -d- -f1)
 OSES = darwin linux windows
 ARCHS = amd64 arm64
 
-CLEAN_TARGETS :=
-CLEAN_TARGETS += '$(BINARY_NAME)'
-CLEAN_TARGETS += './build/$(AUTH_BINARY_NAME)'
+# Recursive, so git runs only when `clean` does, not on every make call.
+CLEAN_TARGETS = '$(BINARY_NAME)'
+CLEAN_TARGETS += ./build/$(BINARY_NAME) ./build/$(AUTH_BINARY_NAME)
 CLEAN_TARGETS += $(foreach os,$(OSES),$(foreach arch,$(ARCHS),./build/$(BINARY_NAME)-$(os)-$(arch)$(if $(findstring windows,$(os)),.exe,)))
-CLEAN_TARGETS += $(foreach os,$(OSES),$(foreach arch,$(ARCHS),./build/extension.dxt/server/$(BINARY_NAME)-$(os)-$(arch)))
+CLEAN_TARGETS += $(foreach os,$(OSES),$(foreach arch,$(ARCHS),./build/extension.dxt/server/$(BINARY_NAME)-$(os)-$(arch)$(if $(findstring windows,$(os)),.exe,)))
 CLEAN_TARGETS += $(foreach os,$(OSES),$(foreach arch,$(ARCHS),./npm/$(BINARY_NAME)-$(os)-$(arch)/bin/))
 CLEAN_TARGETS += $(foreach os,$(OSES),$(foreach arch,$(ARCHS),./npm/$(BINARY_NAME)-$(os)-$(arch)/.npmrc))
 # Note: ./npm/slack-mcp-server/{LICENSE,README.md} are deliberately NOT cleaned.
@@ -121,7 +121,7 @@ test-integration: ## Run the live Slack tests (needs SLACK_MCP_XOXP_TOKEN, SLACK
 .PHONY: lint
 lint: ## Vet, check formatting and check go.mod tidiness (read-only)
 	$(GO) vet ./...
-	$(GO) vet -tags integration ./pkg/handler ./pkg/test/...
+	$(GO) vet -tags integration ./...
 	@fmt_out=$$(gofmt -l pkg cmd); if [ -n "$$fmt_out" ]; then echo "gofmt needed:"; echo "$$fmt_out"; exit 1; fi
 	$(GO) mod tidy -diff
 
@@ -221,6 +221,9 @@ test-protocol: ## Independent demo clients, temporary home and loopback only
 	@set -eu; d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; \
 	$(GO) build -o "$$d/candidate" ./cmd/slack-mcp-server; \
 	python3 scripts/protocol-check.py "$$d/candidate" $(BASELINE)
+
+.PHONY: check
+check: lint test test-protocol ## The whole verification gate, as CI runs it
 
 .PHONY: check-upgrades
 check-upgrades: ## Rehearse Go patch releases in a temporary copy of HEAD

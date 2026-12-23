@@ -8,17 +8,15 @@ import (
 	"path/filepath"
 )
 
-// Dir returns the per-user cache directory, creating it. When that fails it
-// returns "." with the error, so the caller can say why it fell back to the
-// working directory.
+// Dir returns the per-user cache directory, creating it.
 func Dir() (string, error) {
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
-		return ".", err
+		return "", err
 	}
 	dir := filepath.Join(cacheDir, "slack-mcp-server")
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return ".", err
+		return "", err
 	}
 	return dir, nil
 }

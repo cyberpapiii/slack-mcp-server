@@ -3,8 +3,8 @@ package oauthcred
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/keychain/keychaintest"
@@ -40,14 +40,15 @@ func TestUnitKeychainStoreRedactsKeychainErrors(t *testing.T) {
 }
 
 func TestUnitOAuthFileLockHonorsCancellation(t *testing.T) {
-	lockPath := t.TempDir() + "/oauth.lock"
-	lock := fileLock(lockPath)
-	err := lock(t.Context(), func() error {
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
-		defer cancel()
-		return lock(ctx, func() error { return errors.New("must not run") })
+	lock := fileLock(t.TempDir() + "/oauth.lock")
+	synctest.Test(t, func(t *testing.T) {
+		err := lock(t.Context(), func() error {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+			defer cancel()
+			return lock(ctx, func() error { return errors.New("must not run") })
+		})
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
 	})
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
 // Without a user cache directory the lock used to fall back to the working
@@ -70,15 +71,14 @@ func TestUnitKeychainStoreLoadReportsMissingItem(t *testing.T) {
 
 func TestUnitKeychainStoreRejectsCorruptRecord(t *testing.T) {
 	store, keychain := newTestKeychainStore(t)
-	keychain.Items[keychaintest.Key(store.Service, store.Account)] = []byte("not-json")
+	keychain.Items[keychaintest.Key(KeychainService, store.account)] = []byte("not-json")
 	_, err := store.Load(context.Background())
-	require.Error(t, err)
-	assert.True(t, strings.Contains(err.Error(), "corrupt"))
+	assert.ErrorContains(t, err, "corrupt")
 }
 
 func TestUnitKeychainStoreWritesRecordUnderServiceAndAccount(t *testing.T) {
 	store, keychain := newTestKeychainStore(t)
-	keychain.Put(t, store.Service, store.Account, Record{
+	keychain.Put(t, KeychainService, store.account, Record{
 		Version: RecordVersion, AccessToken: "initial", Generation: 0,
 	})
 	record := Record{
@@ -97,7 +97,7 @@ func TestUnitKeychainStoreWritesRecordUnderServiceAndAccount(t *testing.T) {
 
 func TestUnitKeychainStoreChecksGenerationZeroBeforeOverwrite(t *testing.T) {
 	store, keychain := newTestKeychainStore(t)
-	keychain.Put(t, store.Service, store.Account, Record{
+	keychain.Put(t, KeychainService, store.account, Record{
 		Version: RecordVersion, AccessToken: "existing", Generation: 1,
 	})
 
@@ -120,7 +120,7 @@ func TestUnitKeychainStoreAllowsGenerationZeroOnlyWhenMissing(t *testing.T) {
 
 func TestUnitKeychainStoreDeleteRemovesItem(t *testing.T) {
 	store, keychain := newTestKeychainStore(t)
-	keychain.Put(t, store.Service, store.Account, Record{
+	keychain.Put(t, KeychainService, store.account, Record{
 		Version: RecordVersion, AccessToken: "existing", Generation: 1,
 	})
 

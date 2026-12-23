@@ -34,16 +34,16 @@ var presets = []struct {
 	}},
 }
 
-func Preset(name string) ([]string, error) {
+func presetTools(name string) ([]string, error) {
 	for _, preset := range presets {
 		if preset.name == name {
 			return preset.tools(), nil
 		}
 	}
-	return nil, fmt.Errorf("unknown tool preset %q (valid: %s)", name, strings.Join(PresetNames(), ", "))
+	return nil, fmt.Errorf("unknown tool preset %q (valid: %s)", name, strings.Join(presetNames(), ", "))
 }
 
-func PresetNames() []string {
+func presetNames() []string {
 	names := make([]string, len(presets))
 	for i, preset := range presets {
 		names[i] = preset.name
@@ -52,7 +52,7 @@ func PresetNames() []string {
 }
 
 func PresetHelp() string {
-	names := PresetNames()
+	names := presetNames()
 	for i, name := range names {
 		if name == DefaultPreset {
 			names[i] += " (default, every tool)"
@@ -81,7 +81,7 @@ func Select(flagTools, flagPreset string, getenv func(string) string) ([]string,
 		if preset == "" {
 			preset = DefaultPreset
 		}
-		return Preset(preset)
+		return presetTools(preset)
 	}
 	var selected []string
 	for _, tool := range strings.Split(tools, ",") {
@@ -92,14 +92,13 @@ func Select(flagTools, flagPreset string, getenv func(string) string) ([]string,
 	if len(selected) == 0 {
 		return nil, errors.New("the enabled-tools list is set but contains no tool names")
 	}
-	if err := Validate(selected); err != nil {
+	if err := validate(selected); err != nil {
 		return nil, err
 	}
 	return selected, nil
 }
 
-// Validate reports every name that is not a tool in the table.
-func Validate(names []string) error {
+func validate(names []string) error {
 	var invalid []string
 	for _, name := range names {
 		if _, ok := Lookup(name); !ok {

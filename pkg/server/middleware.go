@@ -20,9 +20,9 @@ import (
 // so API-key failures remain protocol errors; WithRecovery sits innermost so a
 // panic becomes an error that errorRecovery turns into an isError tool result
 // instead of a JSON-RPC -32603.
-func toolHandlerOptions(transport string, logger *zap.Logger, logParams bool) []server.ServerOption {
+func toolHandlerOptions(access auth.Access, logger *zap.Logger, logParams bool) []server.ServerOption {
 	return []server.ServerOption{
-		server.WithToolHandlerMiddleware(auth.BuildMiddleware(transport, logger)),
+		server.WithToolHandlerMiddleware(access.ToolMiddleware(logger)),
 		server.WithToolHandlerMiddleware(buildLoggerMiddleware(logger, logParams)),
 		server.WithToolHandlerMiddleware(buildErrorRecoveryMiddleware(logger)),
 		server.WithRecovery(),

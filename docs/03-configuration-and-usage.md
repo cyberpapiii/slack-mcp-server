@@ -252,7 +252,7 @@ docker-compose up -d
 |-----------------------------|------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `--transport` or `-t`       | Yes        | Select transport for the MCP Server, possible values are: `stdio`, `sse`, `http`                                                                                                                                            |
 | `--enabled-tools` or `-e`   | No         | Comma-separated allowlist of tools to register (same as `SLACK_MCP_ENABLED_TOOLS`). Overrides the preset. Tool names: README "Tools". |
-| `--tool-preset`             | No         | `legacy-full` (default, every tool) or `daily-power` (read-only; same as `SLACK_MCP_TOOL_PRESET`). |
+| `--tool-preset`             | No         | `legacy-full` (default, every tool), `daily-power`, `triage`, `research`, `communication` or `workspace`; same as `SLACK_MCP_TOOL_PRESET`. What each holds: README "Tools". |
 | `--no-cache`                | No         | Skip the users/channels cache warm-up; `#channel` and `@user` lookups then need IDs. |
 
 ### Environment variables
@@ -269,21 +269,24 @@ Canonical rules: **`AGENTS.md` "Tool surface"**. Summary:
 
 #### Examples
 
-**Example 1: Read-only mode (default)**
+By default every tool the credentials can serve is registered, including every write tool.
 
-By default, only read-only tools are available. No write tools are registered.
+**Example 1: Read-only mode**
+
+Choose the `daily-power` preset to register read-only tools only:
 
 ```json
 {
   "env": {
-    "SLACK_MCP_XOXP_TOKEN": "xoxp-..."
+    "SLACK_MCP_XOXP_TOKEN": "xoxp-...",
+    "SLACK_MCP_TOOL_PRESET": "daily-power"
   }
 }
 ```
 
 **Example 2: Enable messaging to specific channels**
 
-Register the tool with `SLACK_MCP_ENABLED_TOOLS` (or the `legacy-full` preset) and restrict it with `SLACK_MCP_ADD_MESSAGE_TOOL`:
+List the tool in `SLACK_MCP_ENABLED_TOOLS` and restrict it with `SLACK_MCP_ADD_MESSAGE_TOOL`:
 
 ```json
 {

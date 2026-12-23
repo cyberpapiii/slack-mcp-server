@@ -25,11 +25,5 @@ jobs:
       - name: Download dependencies
         run: make deps
 
-      - name: Lint
-        run: make lint
-
-      - name: Run unit tests
-        run: make test
-
-      - name: Check demo transports and tool catalog sizes
-        run: make test-protocol
+      - name: Lint, unit tests, demo transports and tool catalog sizes
+        run: make check

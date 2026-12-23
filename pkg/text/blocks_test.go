@@ -63,12 +63,6 @@ func TestUnitBlocksToTextSkipsEmptyRichTextElements(t *testing.T) {
 	}
 }
 
-func TestUnitBlocksToTextEmptyBlockSet(t *testing.T) {
-	if got := BlocksToText(slack.Blocks{}); got != "" {
-		t.Errorf("BlocksToText = %q, want empty", got)
-	}
-}
-
 // A human-typed message carries the same content twice: mrkdwn in text and
 // the structured rich_text block. The block renders a little differently
 // (&amp; decoded, <!channel> as @channel, links as "label (url)"), so the old

@@ -75,6 +75,7 @@ func newLogger(transport string) (*zap.Logger, error) {
 
 	config := zap.Config{
 		Level:            atomicLevel,
+		DisableCaller:    true,
 		Encoding:         "json",
 		OutputPaths:      []string{outputPath},
 		ErrorOutputPaths: []string{errorPath},
@@ -86,7 +87,6 @@ func newLogger(transport string) (*zap.Logger, error) {
 			StacktraceKey: "stacktrace",
 			EncodeLevel:   zapcore.LowercaseLevelEncoder,
 			EncodeTime:    zapcore.RFC3339TimeEncoder,
-			EncodeCaller:  zapcore.ShortCallerEncoder,
 		},
 	}
 	if !shouldUseJSONFormat() {
@@ -101,7 +101,7 @@ func newLogger(transport string) (*zap.Logger, error) {
 		config.EncoderConfig.ConsoleSeparator = " | "
 	}
 
-	logger, err := config.Build(zap.AddCaller())
+	logger, err := config.Build()
 	if err != nil {
 		return nil, err
 	}

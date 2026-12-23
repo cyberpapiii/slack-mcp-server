@@ -994,8 +994,7 @@ func TestFilesToText(t *testing.T) {
 	}
 }
 
-// TestFilesToTextProcessTextPipeline verifies that FilesToText output
-// survives the ProcessText pipeline (filterSpecialChars) without losing structure.
+// FilesToText output is passed through ProcessText before it reaches a row.
 func TestFilesToTextProcessTextPipeline(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -1003,7 +1002,6 @@ func TestFilesToTextProcessTextPipeline(t *testing.T) {
 		want  string
 	}{
 		{
-			// Covers: format survival, unicode \p{L}\p{M}, CC "/" separator
 			name: "format with unicode and cc survives",
 			files: []slack.File{
 				{
@@ -1020,7 +1018,6 @@ func TestFilesToTextProcessTextPipeline(t *testing.T) {
 			want: "Email, From: Ren\u00e9 M\u00fcller - rene at example.com, CC: bob at example.com, Subject: R\u00e9union g\u00e9n\u00e9rale",
 		},
 		{
-			// Covers: punctuation preserved post-#281; URL preserved by placeholder mechanism
 			name: "punctuation preserved and URL preserved",
 			files: []slack.File{
 				{
