@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"github.com/korotovsky/slack-mcp-server/pkg/test/util"
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/openai/openai-go"
 	"github.com/openai/openai-go/option"
 	"github.com/openai/openai-go/packages/param"
 	"github.com/openai/openai-go/responses"
@@ -38,26 +40,25 @@ type matchingRule struct {
 	csvFieldValueRE string
 }
 
-func setupTestEnv(t *testing.T) (*testEnv, func()) {
+// serveSlackMCP runs the server behind an ngrok tunnel until the test ends and
+// returns its public SSE URL and API key.
+func serveSlackMCP(t *testing.T) (sseURL, sseKey string) {
 	t.Helper()
-
-	sseKey := uuid.New().String()
-	require.NotEmpty(t, sseKey, "sseKey must be generated for integration tests")
-
-	cfg := util.MCPConfig{
-		SSEKey:             sseKey,
-		MessageToolEnabled: true,
-		MessageToolMark:    true,
-	}
-
-	mcpServer, err := util.SetupMCP(cfg)
+	sseKey = uuid.New().String()
+	mcpServer, err := util.SetupMCP(util.MCPConfig{SSEKey: sseKey, MessageToolEnabled: true, MessageToolMark: true})
 	require.NoError(t, err, "Failed to set up MCP server")
-
+	t.Cleanup(func() { mcpServer.Shutdown() })
 	fwd, err := util.SetupForwarding(context.Background(), "http://"+mcpServer.Host+":"+strconv.Itoa(mcpServer.Port))
 	require.NoError(t, err, "Failed to set up ngrok forwarding")
+	t.Cleanup(func() { fwd.Shutdown() })
+	return fmt.Sprintf("%s://%s/sse", fwd.URL.Scheme, fwd.URL.Host), sseKey
+}
 
-	sseURL := fmt.Sprintf("%s://%s/sse", fwd.URL.Scheme, fwd.URL.Host)
+func setupTestEnv(t *testing.T) *testEnv {
+	t.Helper()
+	sseURL, sseKey := serveSlackMCP(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	t.Cleanup(cancel)
 
 	mcpClient, err := client.NewSSEMCPClient(sseURL,
 		client.WithHeaders(map[string]string{
@@ -65,6 +66,7 @@ func setupTestEnv(t *testing.T) (*testEnv, func()) {
 		}),
 	)
 	require.NoError(t, err, "Failed to create MCP client")
+	t.Cleanup(func() { mcpClient.Close() })
 
 	err = mcpClient.Start(ctx)
 	require.NoError(t, err, "Failed to start MCP client")
@@ -80,181 +82,79 @@ func setupTestEnv(t *testing.T) (*testEnv, func()) {
 	_, err = mcpClient.Initialize(ctx, initReq)
 	require.NoError(t, err, "Failed to initialize MCP client")
 
-	cleanup := func() {
-		cancel()
-		mcpClient.Close()
-		fwd.Shutdown()
-		mcpServer.Shutdown()
-	}
-
-	return &testEnv{
-		mcpClient: mcpClient,
-		ctx:       ctx,
-	}, cleanup
+	return &testEnv{mcpClient: mcpClient, ctx: ctx}
 }
 
-func runChannelTest(t *testing.T, env *testEnv, channelType string, expectedChannels []matchingRule) {
+// parseToolCSV splits a tool's CSV into its column positions and data rows.
+func parseToolCSV(t *testing.T, output string) (map[string]int, [][]string) {
 	t.Helper()
-
-	callReq := mcp.CallToolRequest{}
-	callReq.Params.Name = "channels_list"
-	callReq.Params.Arguments = map[string]any{
-		"channel_types": channelType,
-	}
-
-	result, err := env.mcpClient.CallTool(env.ctx, callReq)
-	require.NoError(t, err, "Tool call failed")
-	require.NotNil(t, result, "Tool result is nil")
-	require.False(t, result.IsError, "Tool returned error")
-
-	var toolOutput strings.Builder
-	for _, content := range result.Content {
-		if textContent, ok := content.(mcp.TextContent); ok {
-			toolOutput.WriteString(textContent.Text)
-		}
-	}
-
-	require.NotEmpty(t, toolOutput.String(), "No tool output captured")
-
-	reader := csv.NewReader(strings.NewReader(toolOutput.String()))
+	reader := csv.NewReader(strings.NewReader(output))
 	reader.Comment = '#'
 	rows, err := reader.ReadAll()
 	require.NoError(t, err, "Failed to parse CSV")
-	require.GreaterOrEqual(t, len(rows), 1, "CSV must have at least a header row")
-
-	header := rows[0]
-	dataRows := rows[1:]
-	colIndex := map[string]int{}
-	for i, col := range header {
-		colIndex[col] = i
+	require.NotEmpty(t, rows, "CSV must have at least a header row")
+	columns := map[string]int{}
+	for i, name := range rows[0] {
+		columns[name] = i
 	}
+	return columns, rows[1:]
+}
 
-	for _, rule := range expectedChannels {
-		idx, ok := colIndex[rule.csvFieldName]
-		require.Truef(t, ok, "CSV did not contain column %q, toolOutput: %q", rule.csvFieldName, toolOutput.String())
-
-		re, err := regexp.Compile(rule.csvFieldValueRE)
-		require.NoErrorf(t, err, "Invalid regex %q", rule.csvFieldValueRE)
-
-		found := false
-		for _, row := range dataRows {
-			if idx < len(row) && re.MatchString(row[idx]) {
-				found = true
-				break
-			}
-		}
-		assert.Truef(t, found, "No row in column %q matched %q; full CSV:\n%s",
-			rule.csvFieldName, rule.csvFieldValueRE, toolOutput.String())
+func requireRows(t *testing.T, output string, rules []matchingRule) {
+	t.Helper()
+	columns, rows := parseToolCSV(t, output)
+	for _, rule := range rules {
+		idx, ok := columns[rule.csvFieldName]
+		require.Truef(t, ok, "CSV did not contain column %q: %s", rule.csvFieldName, output)
+		re := regexp.MustCompile(rule.csvFieldValueRE)
+		assert.Truef(t, slices.ContainsFunc(rows, func(row []string) bool { return re.MatchString(row[idx]) }),
+			"No row in column %q matched %q; full CSV:\n%s", rule.csvFieldName, rule.csvFieldValueRE, output)
 	}
+}
+
+func listChannels(t *testing.T, arguments map[string]any) string {
+	t.Helper()
+	env := setupTestEnv(t)
+	callReq := mcp.CallToolRequest{}
+	callReq.Params.Name = "channels_list"
+	callReq.Params.Arguments = arguments
+	result, err := env.mcpClient.CallTool(env.ctx, callReq)
+	require.NoError(t, err, "Tool call failed")
+	require.False(t, result.IsError, "Tool returned error: %s", ResultText(result))
+	return ResultText(result)
 }
 
 func TestIntegrationChannelsListQueryFilter(t *testing.T) {
-	env, cleanup := setupTestEnv(t)
-	defer cleanup()
-
-	callReq := mcp.CallToolRequest{}
-	callReq.Params.Name = "channels_list"
-	callReq.Params.Arguments = map[string]any{
-		"channel_types": "public_channel",
-		"query":         "testcase",
+	columns, rows := parseToolCSV(t, listChannels(t, map[string]any{"channel_types": "public_channel", "query": "testcase"}))
+	require.Contains(t, columns, "Name")
+	for _, row := range rows {
+		assert.Contains(t, strings.ToLower(row[columns["Name"]]), "testcase")
 	}
-
-	result, err := env.mcpClient.CallTool(env.ctx, callReq)
-	require.NoError(t, err, "Tool call failed")
-	require.NotNil(t, result, "Tool result is nil")
-	require.False(t, result.IsError, "Tool returned error")
-
-	var toolOutput strings.Builder
-	for _, content := range result.Content {
-		if textContent, ok := content.(mcp.TextContent); ok {
-			toolOutput.WriteString(textContent.Text)
-		}
-	}
-
-	reader := csv.NewReader(strings.NewReader(toolOutput.String()))
-	reader.Comment = '#'
-	rows, err := reader.ReadAll()
-	require.NoError(t, err, "Failed to parse CSV")
-	require.GreaterOrEqual(t, len(rows), 1, "CSV must have at least a header row")
-
-	nameIdx := -1
-	for i, col := range rows[0] {
-		if col == "Name" {
-			nameIdx = i
-			break
-		}
-	}
-	require.NotEqualf(t, -1, nameIdx, "CSV did not contain Name column; header: %v", rows[0])
-
-	dataRows := rows[1:]
-	for _, row := range dataRows {
-		require.Less(t, nameIdx, len(row), "row shorter than Name column index")
-		name := strings.ToLower(row[nameIdx])
-		assert.Containsf(t, name, "testcase",
-			"Expected all results to match query 'testcase', got: %s", row[nameIdx])
-		assert.NotContainsf(t, name, "general",
-			"Expected #general to be filtered out, but found: %s", row[nameIdx])
-	}
-	assert.GreaterOrEqual(t, len(dataRows), 3, "Expected at least testcase-1, testcase-2, testcase-3")
+	assert.GreaterOrEqual(t, len(rows), 3, "Expected at least testcase-1, testcase-2, testcase-3")
 }
 
 func TestIntegrationPublicChannelsList(t *testing.T) {
-	env, cleanup := setupTestEnv(t)
-	defer cleanup()
-
-	expectedChannels := []matchingRule{
+	requireRows(t, listChannels(t, map[string]any{"channel_types": "public_channel"}), []matchingRule{
 		{csvFieldName: "Name", csvFieldValueRE: `^#general$`},
 		{csvFieldName: "Name", csvFieldValueRE: `^#testcase-1$`},
 		{csvFieldName: "Name", csvFieldValueRE: `^#testcase-2$`},
 		{csvFieldName: "Name", csvFieldValueRE: `^#testcase-3$`},
-	}
-
-	runChannelTest(t, env, "public_channel", expectedChannels)
+	})
 }
 
 func TestIntegrationPrivateChannelsList(t *testing.T) {
-	env, cleanup := setupTestEnv(t)
-	defer cleanup()
-
-	expectedChannels := []matchingRule{
+	requireRows(t, listChannels(t, map[string]any{"channel_types": "private_channel"}), []matchingRule{
 		{csvFieldName: "Name", csvFieldValueRE: `^#testcase-4$`},
-	}
-
-	runChannelTest(t, env, "private_channel", expectedChannels)
+	})
 }
 
 func TestIntegrationConversations(t *testing.T) {
-	sseKey := uuid.New().String()
-	require.NotEmpty(t, sseKey, "sseKey must be generated for integration tests")
 	apiKey := os.Getenv("SLACK_MCP_OPENAI_API")
 	require.NotEmpty(t, apiKey, "SLACK_MCP_OPENAI_API must be set for integration tests")
-
-	cfg := util.MCPConfig{
-		SSEKey:             sseKey,
-		MessageToolEnabled: true,
-		MessageToolMark:    true,
-	}
-
-	mcp, err := util.SetupMCP(cfg)
-	if err != nil {
-		t.Fatalf("Failed to set up MCP server: %v", err)
-	}
-	fwd, err := util.SetupForwarding(context.Background(), "http://"+mcp.Host+":"+strconv.Itoa(mcp.Port))
-	if err != nil {
-		t.Fatalf("Failed to set up ngrok forwarding: %v", err)
-	}
-	defer fwd.Shutdown()
-	defer mcp.Shutdown()
+	sseURL, sseKey := serveSlackMCP(t)
 
 	client := openai.NewClient(option.WithAPIKey(apiKey))
 	ctx := context.Background()
-
-	type matchingRule struct {
-		csvFieldName    string
-		csvFieldValueRE string
-		RowPosition     *int
-		TotalRows       *int
-	}
 
 	type tc struct {
 		name                            string
@@ -297,7 +197,7 @@ func TestIntegrationConversations(t *testing.T) {
 					{
 						OfMcp: &responses.ToolMcpParam{
 							ServerLabel: "slack-mcp-server",
-							ServerURL:   fmt.Sprintf("%s://%s/sse", fwd.URL.Scheme, fwd.URL.Host),
+							ServerURL:   sseURL,
 							RequireApproval: responses.ToolMcpRequireApprovalUnionParam{
 								OfMcpToolApprovalSetting: param.NewOpt("never"),
 							},
@@ -315,7 +215,7 @@ func TestIntegrationConversations(t *testing.T) {
 			resp, err := client.Responses.New(ctx, params)
 			require.NoError(t, err, "API call failed")
 
-			assert.NotNil(t, resp.Status, "completed")
+			assert.EqualValues(t, "completed", resp.Status)
 
 			var llmOutput strings.Builder
 			var toolOutput strings.Builder
@@ -332,49 +232,8 @@ func TestIntegrationConversations(t *testing.T) {
 				}
 			}
 
-			require.NotEmpty(t, toolOutput, "no tool output captured")
-
-			reader := csv.NewReader(strings.NewReader(toolOutput.String()))
-			rows, err := reader.ReadAll()
-			require.NoError(t, err, "failed to parse CSV")
-
-			header := rows[0]
-			dataRows := rows[1:]
-			colIndex := map[string]int{}
-			for i, col := range header {
-				colIndex[col] = i
-			}
-
-			for _, rule := range tc.expectedToolOutputMatchingRules {
-				if rule.TotalRows != nil && *rule.TotalRows > 0 {
-					assert.Equalf(t, *rule.TotalRows, len(dataRows),
-						"expected %d data rows, got %d", rule.TotalRows, len(dataRows))
-				}
-
-				idx, ok := colIndex[rule.csvFieldName]
-				require.Truef(t, ok, "CSV did not contain column %q, toolOutput: %q", rule.csvFieldName, toolOutput.String())
-
-				re, err := regexp.Compile(rule.csvFieldValueRE)
-				require.NoErrorf(t, err, "invalid regex %q", rule.csvFieldValueRE)
-
-				if rule.RowPosition != nil && *rule.RowPosition >= 0 {
-					require.Lessf(t, rule.RowPosition, len(dataRows), "RowPosition %d out of range (only %d data rows)", rule.RowPosition, len(dataRows))
-					value := dataRows[*rule.RowPosition][idx]
-					assert.Regexpf(t, re, value, "row %d, column %q: expected to match %q, got %q",
-						rule.RowPosition, rule.csvFieldName, rule.csvFieldValueRE, value)
-					continue
-				}
-
-				found := false
-				for _, row := range dataRows {
-					if idx < len(row) && re.MatchString(row[idx]) {
-						found = true
-						break
-					}
-				}
-				assert.Truef(t, found, "no row in column %q matched %q; full CSV:\n%s",
-					rule.csvFieldName, rule.csvFieldValueRE, toolOutput.String())
-			}
+			require.NotEmpty(t, toolOutput.String(), "no tool output captured")
+			requireRows(t, toolOutput.String(), tc.expectedToolOutputMatchingRules)
 
 			for _, pattern := range tc.expectedLLMOutputMatchingRules {
 				re, err := regexp.Compile(pattern)
