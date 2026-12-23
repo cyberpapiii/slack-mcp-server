@@ -261,7 +261,7 @@ The full table lives in the [README](../README.md#environment-variables); it is 
 
 ### Tool registration and permissions
 
-Canonical rules: **`AGENTS.md` "Tool surface"**. Summary:
+Canonical rules: **`docs/architecture.md` "Tool registration"**. Summary:
 
 - A tool registers iff its name is in `SLACK_MCP_ENABLED_TOOLS` (or, when that is unset, in the `SLACK_MCP_TOOL_PRESET` list; `legacy-full`, every tool, is the default).
 - `SLACK_MCP_ADD_MESSAGE_TOOL`, `SLACK_MCP_REACTION_TOOL`, and `SLACK_MCP_CHANNEL_MANAGEMENT_TOOL` are channel allow/block lists checked per call; they do not enable or disable tools.
