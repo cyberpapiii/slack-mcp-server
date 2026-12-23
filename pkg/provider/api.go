@@ -58,7 +58,7 @@ type ApiProvider struct {
 	usersSnapshot  atomic.Pointer[UsersCache] // immutable snapshot; atomic load, no copy
 	usersCachePath string
 	usersReady     atomic.Bool
-	usersMu        sync.Mutex // RefreshUsers load path
+	usersMu        sync.Mutex
 	usersFlight    refreshFlight
 
 	channelsSnapshot          atomic.Pointer[ChannelsCache] // immutable snapshot; atomic load, no copy
@@ -67,8 +67,6 @@ type ApiProvider struct {
 	lastForcedChannelsRefresh time.Time
 	channelsMu                sync.Mutex // lastForcedChannelsRefresh and the load path
 	channelsFlight            refreshFlight
-
-	revalidateOnce sync.Once
 }
 
 // ProviderIdentity.ActorType values.

@@ -85,7 +85,7 @@ func (ap *ApiProvider) runCacheLifecycle(ctx context.Context, onReady func()) {
 		ready, err := ap.IsReady()
 		if ready {
 			onReady()
-			ap.startCacheRevalidation(ctx)
+			go ap.runCacheRevalidation(ctx)
 			if attempt > 1 {
 				ap.logger.Info("Cache warm-up succeeded after retry", zap.String("context", "console"), zap.Int("attempt", attempt))
 			} else {
@@ -147,18 +147,10 @@ func (ap *ApiProvider) warmCaches(ctx context.Context) {
 	}
 }
 
-// startCacheRevalidation keeps the caches within their TTL for the life of
-// the provider.
-func (ap *ApiProvider) startCacheRevalidation(ctx context.Context) {
+func (ap *ApiProvider) runCacheRevalidation(ctx context.Context) {
 	if ap.cacheTTL <= 0 {
 		return
 	}
-	ap.revalidateOnce.Do(func() {
-		go ap.runCacheRevalidation(ctx)
-	})
-}
-
-func (ap *ApiProvider) runCacheRevalidation(ctx context.Context) {
 	ticker := time.NewTicker(cacheRevalidateEvery)
 	defer ticker.Stop()
 	for {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -26,9 +27,10 @@ type userSearchEntry struct {
 	email       string
 }
 
-// newUsersCache is the only way a snapshot is built, so its search index
-// always holds exactly one entry per user, sorted by id. A user listed twice
-// keeps its last entry, in the maps and the index alike.
+// newUsersCache builds a snapshot from a full user list. Its search index
+// holds exactly one entry per user, sorted by id, which applyUserPatch relies
+// on and keeps. A user listed twice keeps its last entry, in the maps and the
+// index alike.
 func newUsersCache(users []slack.User) *UsersCache {
 	snapshot := &UsersCache{
 		Users:    make(map[string]slack.User, len(users)),
@@ -51,10 +53,6 @@ func (ap *ApiProvider) usersCacheSpec() cacheSpec {
 		ap.usersSnapshot.Store(newUsersCache(cached))
 		ap.usersReady.Store(true)
 	}, ap.fetchAndStoreUsers)
-}
-
-func (ap *ApiProvider) RefreshUsers(ctx context.Context) error {
-	return ap.usersCacheSpec().load(ctx)
 }
 
 // PatchUser merges one users.info result into the in-memory snapshot (no disk write).
@@ -80,20 +78,12 @@ const usersInfoBatch = 50
 // one of each per user. Ids the API does not return are simply absent from the
 // snapshot afterwards; the caller's per-user path still handles those.
 func (ap *ApiProvider) PatchUsers(ctx context.Context, userIDs []string) error {
-	var patched []slack.User
-	var fetchErr error
-	for start := 0; start < len(userIDs); start += usersInfoBatch {
-		end := min(start+usersInfoBatch, len(userIDs))
-		fetched, err := ap.fetchUsersInfo(ctx, userIDs[start:end]...)
-		if err != nil {
-			ap.logger.Debug("Failed to fetch users for cache patch",
-				zap.Strings("user_ids", userIDs[start:end]), zap.Error(err))
-			// Batches that already succeeded are still installed below, so a
-			// late failure does not throw away round trips already spent.
-			fetchErr = err
-			break
-		}
-		patched = append(patched, fetched...)
+	// Users from the batches before a failed one are still installed, so a
+	// late failure does not throw away round trips already spent.
+	patched, fetchErr := ap.fetchUsersInfoInBatches(ctx, userIDs)
+	if fetchErr != nil {
+		ap.logger.Debug("Failed to fetch users for cache patch",
+			zap.Int("requested", len(userIDs)), zap.Int("fetched", len(patched)), zap.Error(fetchErr))
 	}
 	if len(patched) == 0 {
 		if fetchErr != nil {
@@ -118,6 +108,20 @@ func (ap *ApiProvider) fetchUsersInfo(ctx context.Context, userIDs ...string) ([
 		return nil, nil
 	}
 	return *usersInfo, nil
+}
+
+// fetchUsersInfoInBatches asks users.info for any number of ids. An error
+// ends it and comes with the users already fetched.
+func (ap *ApiProvider) fetchUsersInfoInBatches(ctx context.Context, userIDs []string) ([]slack.User, error) {
+	var users []slack.User
+	for batch := range slices.Chunk(userIDs, usersInfoBatch) {
+		fetched, err := ap.fetchUsersInfo(ctx, batch...)
+		if err != nil {
+			return users, err
+		}
+		users = append(users, fetched...)
+	}
+	return users, nil
 }
 
 func (ap *ApiProvider) applyUserPatch(patched []slack.User) {
@@ -258,13 +262,9 @@ func (ap *ApiProvider) slackConnectUsers(ctx context.Context, listed []slack.Use
 		known[im.User] = true
 		missing = append(missing, im.User)
 	}
-	var users []slack.User
-	for start := 0; start < len(missing); start += usersInfoBatch {
-		batch, err := ap.fetchUsersInfo(ctx, missing[start:min(start+usersInfoBatch, len(missing))]...)
-		if err != nil {
-			return nil, fmt.Errorf("users.info for shared DMs: %w", err)
-		}
-		users = append(users, batch...)
+	users, err := ap.fetchUsersInfoInBatches(ctx, missing)
+	if err != nil {
+		return nil, fmt.Errorf("users.info for shared DMs: %w", err)
 	}
 	return users, nil
 }
