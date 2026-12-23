@@ -74,8 +74,8 @@ type MCPSlackClient struct {
 	// each rotated OAuth access token. On a browser session it is the xoxc.
 	token             atomic.Value
 	oauthRuntimeState atomic.Value
-	// oauthRefreshMu is held for one managed OAuth refresh; Close waits on it.
-	// oauthRefreshDone closes when the refresh loop ends; nil without one.
+	// oauthRefreshDone closes when the refresh loop ends, which Close waits for; nil
+	// without managed OAuth.
 	oauthRefreshDone chan struct{}
 }
 

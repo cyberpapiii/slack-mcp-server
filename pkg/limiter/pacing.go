@@ -49,8 +49,8 @@ func (p policy) bucket() *rate.Limiter {
 var reads = map[string]policy{
 	// Tier 2. Faster paging truncated the channel cache with 429s.
 	"conversations.list": {every: 3 * time.Second, burst: 3},
-	// Tier 3. The burst covers two rounds of activity_unreads' four-way
-	// thread fan-out.
+	// Tier 3, shared by thread reads, activity_unreads' fan-out and
+	// single-message fetches.
 	"conversations.replies": {every: 1200 * time.Millisecond, burst: 8},
 	// No bucket: a fixed delay would slow every unread scan.
 	"conversations.history": {},
@@ -59,8 +59,8 @@ var reads = map[string]policy{
 	"search.messages": {every: 3 * time.Second, burst: 10},
 	// Paced like search.messages, for the same run of queries.
 	"assistant.search.context": {every: 3 * time.Second, burst: 10},
-	// Browser-session pagers behind the Enterprise channel cache, paced well
-	// above Tier 2 so a warm-up is not held to one page every 3s.
+	// Browser-session pagers behind the Enterprise channel cache, run faster
+	// than Tier 2.
 	"im.list":                 {every: 300 * time.Millisecond, burst: 5},
 	"search.modules.channels": {every: 300 * time.Millisecond, burst: 5},
 	// Tier 3 pagination.
@@ -87,10 +87,10 @@ func SlackPacing() Pacing {
 }
 
 // Paced runs fn as one call to method. It waits for the method's lane before
-// each attempt; with none, only its own Retry-After holds it back. A read is retried up
-// to Retries times after the Retry-After of a Slack rate limit; a write is
-// never retried. Any other error returns at once. A non-nil logger records
-// retries.
+// each attempt; with none, only its own Retry-After holds it back. A read is
+// retried up to Retries times after the Retry-After of a Slack rate limit; a
+// write is never retried. Any other error returns at once. A non-nil logger
+// records retries.
 func Paced[T any](ctx context.Context, pacing Pacing, method string, logger *zap.Logger, fn func() (T, error)) (T, error) {
 	retries := 0
 	if _, read := reads[method]; read {
