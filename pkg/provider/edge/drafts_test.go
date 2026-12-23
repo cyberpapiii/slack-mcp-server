@@ -3,12 +3,13 @@ package edge
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"net/http"
+	"maps"
 	"net/url"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func TestDraftBrowserEndpointsUseVerifiedForms(t *testing.T) {
@@ -25,7 +26,7 @@ func TestDraftBrowserEndpointsUseVerifiedForms(t *testing.T) {
 			keys: "_x_app_name,_x_mode,_x_reason,_x_sonic,blocks,client_msg_id,destinations,file_ids,is_from_composer,token",
 			call: func(c *Client) error { _, err := c.DraftCreate(context.Background(), "C1", "", "hello"); return err },
 			assert: func(t *testing.T, form url.Values) {
-				if form.Get("is_from_composer") != "true" || form.Get("file_ids") != "[]" || form.Get("client_msg_id") == "" {
+				if form.Get("is_from_composer") != "true" || form.Get("file_ids") != "[]" || uuid.Validate(form.Get("client_msg_id")) != nil {
 					t.Fatalf("incomplete create form: %v", form)
 				}
 				if got := form.Get("blocks"); got != `[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"hello"}]}]}]` {
@@ -83,36 +84,21 @@ func TestDraftBrowserEndpointsUseVerifiedForms(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			client := newFixtureClient(t, func(request *http.Request) (*http.Response, error) {
-				if request.Method != http.MethodPost || request.URL.Path != tc.path {
-					t.Fatalf("request = %s %s", request.Method, request.URL.Path)
-				}
-				body, err := io.ReadAll(request.Body)
-				if err != nil {
-					return nil, err
-				}
-				form, err := url.ParseQuery(string(body))
-				if err != nil {
-					return nil, err
-				}
-				if form.Get("token") != "xoxc-test" || form.Get("_x_mode") != "online" || form.Get("_x_sonic") != "true" ||
-					form.Get("_x_app_name") != "client" || form.Get("_x_reason") != "drafts/"+tc.name {
-					t.Fatalf("missing browser fields: %v", form)
-				}
-				keys := make([]string, 0, len(form))
-				for key := range form {
-					keys = append(keys, key)
-				}
-				sort.Strings(keys)
-				if got := strings.Join(keys, ","); got != tc.keys {
-					t.Fatalf("form keys = %s, want %s", got, tc.keys)
-				}
-				tc.assert(t, form)
-				return jsonResponse(http.StatusOK, tc.body), nil
-			})
+			client, form := captureForm(t, tc.body)
 			if err := tc.call(client); err != nil {
 				t.Fatal(err)
 			}
+			if want := "https://testws.slack.com" + tc.path; form.URL != want {
+				t.Fatalf("request URL = %s, want %s", form.URL, want)
+			}
+			if form.Get("token") != "xoxc-test" || form.Get("_x_mode") != "online" || form.Get("_x_sonic") != "true" ||
+				form.Get("_x_app_name") != "client" || form.Get("_x_reason") != "drafts/"+tc.name {
+				t.Fatalf("missing browser fields: %v", form.Values)
+			}
+			if got := strings.Join(slices.Sorted(maps.Keys(form.Values)), ","); got != tc.keys {
+				t.Fatalf("form keys = %s, want %s", got, tc.keys)
+			}
+			tc.assert(t, form.Values)
 		})
 	}
 }
@@ -134,15 +120,11 @@ func assertDraftJSON(t *testing.T, form url.Values, field, key, want string) {
 // A non-positive limit asks for drafts.list's default page, and a blank cursor
 // is not sent.
 func TestUnitDraftsListDefaults(t *testing.T) {
-	client := newFixtureClient(t, func(request *http.Request) (*http.Response, error) {
-		body, _ := io.ReadAll(request.Body)
-		form, _ := url.ParseQuery(string(body))
-		if form.Get("limit") != "50" || form.Has("next_ts") || form.Has("is_active") {
-			t.Fatalf("list form = %v", form)
-		}
-		return jsonResponse(http.StatusOK, `{"ok":true,"drafts":[]}`), nil
-	})
+	client, form := captureForm(t, `{"ok":true,"drafts":[]}`)
 	if _, _, err := client.DraftsList(context.Background(), 0, false, "  "); err != nil {
 		t.Fatal(err)
+	}
+	if form.Get("limit") != "50" || form.Has("next_ts") || form.Has("is_active") {
+		t.Fatalf("list form = %v", form.Values)
 	}
 }

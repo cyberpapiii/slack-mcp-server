@@ -60,7 +60,7 @@ func (cl *Client) GetConversationsContext(ctx context.Context) ([]slack.Channel,
 			resultC <- channelResult{Source: "im.list", Channels: slackChannels(ims), Err: err}
 		},
 		func() {
-			ch, err := cl.searchChannels(ctx, "")
+			ch, err := cl.browseChannels(ctx)
 			resultC <- channelResult{Source: "search.modules.channels", Channels: ch, Err: err}
 		},
 	}

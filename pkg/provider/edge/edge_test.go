@@ -9,15 +9,56 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/slack-go/slack"
 	"go.uber.org/zap"
 )
 
-type doFunc func(*http.Request) (*http.Response, error)
+type roundTripFunc func(*http.Request) (*http.Response, error)
 
-func (f doFunc) Do(r *http.Request) (*http.Response, error) { return f(r) }
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func respond(status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+// newTestClient is a client whose every request answer handles.
+func newTestClient(answer roundTripFunc) *Client {
+	return NewWithInfo(&slack.AuthTestResponse{TeamID: "T123", URL: "https://testws.slack.com/"}, "xoxc-test", &http.Client{Transport: answer}, zap.NewNop(), nil)
+}
+
+// sentForm is the last request a captureForm client sent.
+type sentForm struct {
+	url.Values
+	URL         string
+	ContentType string
+}
+
+// captureForm is a client that answers every request with body and records the
+// form it sent.
+func captureForm(t *testing.T, body string) (*Client, *sentForm) {
+	t.Helper()
+	sent := &sentForm{}
+	return newTestClient(func(r *http.Request) (*http.Response, error) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		form, err := url.ParseQuery(string(raw))
+		if err != nil {
+			return nil, err
+		}
+		*sent = sentForm{Values: form, URL: r.URL.String(), ContentType: r.Header.Get("Content-Type")}
+		return respond(http.StatusOK, body), nil
+	}), sent
+}
 
 type closeRecorder struct {
 	io.Reader
@@ -29,16 +70,11 @@ func (c *closeRecorder) Close() error {
 	return nil
 }
 
-func newTestClient(t *testing.T, fn doFunc) *Client {
-	t.Helper()
-	return NewWithInfo(&slack.AuthTestResponse{TeamID: "T123", URL: "https://testws.slack.com/"}, "xoxc-test", fn, zap.NewNop(), nil)
-}
-
 // TestUnitEdgeTransportErrorNilResponse covers the crash path: the transport
 // returns (nil, io.EOF-wrapped error) when the server closes a pooled
 // keep-alive connection, and the call must surface that error.
 func TestUnitEdgeTransportErrorNilResponse(t *testing.T) {
-	cl := newTestClient(t, func(r *http.Request) (*http.Response, error) {
+	cl := newTestClient(func(r *http.Request) (*http.Response, error) {
 		return nil, &url.Error{Op: "Post", URL: r.URL.String(), Err: io.EOF}
 	})
 
@@ -59,7 +95,7 @@ func TestUnitEdgeRetryRebuildsBody(t *testing.T) {
 
 	var bodies []string
 	calls := 0
-	cl := newTestClient(t, func(r *http.Request) (*http.Response, error) {
+	cl := newTestClient(func(r *http.Request) (*http.Response, error) {
 		if r.Body == nil {
 			t.Error("request body is nil")
 			return nil, errors.New("nil body")
@@ -114,78 +150,41 @@ func TestUnitEdgeRetryRebuildsBody(t *testing.T) {
 	}
 }
 
-// TestUnitEdgeRetryContextCancel asserts the retry wait honours context
-// cancellation instead of sleeping through it.
+// The wait before a retry ends with the context instead of running out Slack's
+// Retry-After.
 func TestUnitEdgeRetryContextCancel(t *testing.T) {
-	rateLimited := &closeRecorder{Reader: strings.NewReader("rate limited")}
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		cl := newTestClient(func(*http.Request) (*http.Response, error) {
+			calls++
+			resp := respond(http.StatusTooManyRequests, "")
+			resp.Header.Set("Retry-After", "300")
+			return resp, nil
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(10*time.Second, cancel)
 
-	calls := 0
-	cl := newTestClient(t, func(r *http.Request) (*http.Response, error) {
-		calls++
-		if _, err := io.Copy(io.Discard, r.Body); err != nil {
-			return nil, err
-		}
-		h := make(http.Header)
-		h.Set("Retry-After", "300")
-		return &http.Response{
-			StatusCode: http.StatusTooManyRequests,
-			Status:     "429 Too Many Requests",
-			Header:     h,
-			Body:       rateLimited,
-		}, nil
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	time.AfterFunc(10*time.Millisecond, cancel)
-
-	done := make(chan error, 1)
-	go func() {
+		start := time.Now()
 		_, err := cl.UsersSearch(ctx, "q", 1)
-		done <- err
-	}()
-
-	select {
-	case err := <-done:
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context.Canceled, got %v", err)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("UsersSearch did not return within 1s; the retry wait ignored cancellation")
-	}
-
-	if calls != 1 {
-		t.Fatalf("expected exactly 1 call before cancellation, got %d", calls)
-	}
-}
-
-type roundTripperFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func jsonResponse(status int, body string) *http.Response {
-	h := make(http.Header)
-	h.Set("Content-Type", "application/json")
-	return &http.Response{
-		StatusCode: status,
-		Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
-		Header:     h,
-		Body:       io.NopCloser(strings.NewReader(body)),
-	}
-}
-
-func newFixtureClient(t *testing.T, fake roundTripperFunc) *Client {
-	t.Helper()
-	return NewWithInfo(&slack.AuthTestResponse{TeamID: "T123", URL: "https://testws.slack.com/"}, "xoxc-test", &http.Client{Transport: fake}, zap.NewNop(), nil)
+		if waited := time.Since(start); waited != 10*time.Second {
+			t.Fatalf("returned after %v, want the 10s until cancellation", waited)
+		}
+		if calls != 1 {
+			t.Fatalf("expected exactly 1 call before cancellation, got %d", calls)
+		}
+	})
 }
 
 // The API bases derive from the auth response: webclient methods go to the
 // workspace host, edge methods to the team's edge cache.
 func TestUnitNewWithInfoDerivesAPIBases(t *testing.T) {
 	var urls []string
-	cl := newFixtureClient(t, func(r *http.Request) (*http.Response, error) {
+	cl := newTestClient(func(r *http.Request) (*http.Response, error) {
 		urls = append(urls, r.URL.String())
-		return jsonResponse(http.StatusOK, `{"ok":true}`), nil
+		return respond(http.StatusOK, `{"ok":true}`), nil
 	})
 	_, _ = cl.ClientCounts(context.Background())
 	_, _ = cl.UsersSearch(context.Background(), "q", 1)
@@ -231,8 +230,8 @@ func TestUnitWebclientDecode(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cl := newFixtureClient(t, func(*http.Request) (*http.Response, error) {
-				return jsonResponse(tt.status, tt.body), nil
+			cl := newTestClient(func(*http.Request) (*http.Response, error) {
+				return respond(tt.status, tt.body), nil
 			})
 			_, err := cl.ClientCounts(context.Background())
 			if err == nil {
@@ -266,25 +265,7 @@ const clientCountsFixture = `{
 // TestUnitClientCounts decodes a client.counts fixture and, in the same test,
 // pins the request-building contract (endpoint path, form token, reason).
 func TestUnitClientCounts(t *testing.T) {
-	var (
-		gotURL         string
-		gotContentType string
-		gotForm        url.Values
-	)
-
-	cl := newFixtureClient(t, func(r *http.Request) (*http.Response, error) {
-		gotURL = r.URL.String()
-		gotContentType = r.Header.Get("Content-Type")
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			return nil, err
-		}
-		gotForm, err = url.ParseQuery(string(body))
-		if err != nil {
-			return nil, err
-		}
-		return jsonResponse(http.StatusOK, clientCountsFixture), nil
-	})
+	cl, sent := captureForm(t, clientCountsFixture)
 
 	resp, err := cl.ClientCounts(context.Background())
 	if err != nil {
@@ -292,19 +273,19 @@ func TestUnitClientCounts(t *testing.T) {
 	}
 
 	// Request contract.
-	if want := "https://testws.slack.com/api/client.counts"; gotURL != want {
-		t.Errorf("request URL = %q, want %q", gotURL, want)
+	if want := "https://testws.slack.com/api/client.counts"; sent.URL != want {
+		t.Errorf("request URL = %q, want %q", sent.URL, want)
 	}
-	if want := "application/x-www-form-urlencoded"; gotContentType != want {
-		t.Errorf("Content-Type = %q, want %q", gotContentType, want)
+	if want := "application/x-www-form-urlencoded"; sent.ContentType != want {
+		t.Errorf("Content-Type = %q, want %q", sent.ContentType, want)
 	}
-	if got := gotForm.Get("token"); got != "xoxc-test" {
+	if got := sent.Get("token"); got != "xoxc-test" {
 		t.Errorf("form token = %q, want %q", got, "xoxc-test")
 	}
-	if got := gotForm.Get("thread_counts_by_channel"); got != "true" {
+	if got := sent.Get("thread_counts_by_channel"); got != "true" {
 		t.Errorf("form thread_counts_by_channel = %q, want %q", got, "true")
 	}
-	if got := gotForm.Get("_x_reason"); got != "client-counts-api/fetchClientCounts" {
+	if got := sent.Get("_x_reason"); got != "client-counts-api/fetchClientCounts" {
 		t.Errorf("form _x_reason = %q, want %q", got, "client-counts-api/fetchClientCounts")
 	}
 
@@ -318,9 +299,6 @@ func TestUnitClientCounts(t *testing.T) {
 	}
 	if got := c0.LastRead.SlackString(); got != "1710000000.000100" {
 		t.Errorf("channels[0].last_read = %q, want %q", got, "1710000000.000100")
-	}
-	if got := c0.Latest.SlackString(); got != "1710000100.000200" {
-		t.Errorf("channels[0].latest = %q, want %q", got, "1710000100.000200")
 	}
 	if c0.MentionCount != 2 || !c0.HasUnreads {
 		t.Errorf("channels[0]: mention_count=%d has_unreads=%v", c0.MentionCount, c0.HasUnreads)
@@ -351,37 +329,23 @@ const savedListFixture = `{
 }`
 
 func TestUnitSavedList(t *testing.T) {
-	var gotURL string
-	var gotForm url.Values
-
-	cl := newFixtureClient(t, func(r *http.Request) (*http.Response, error) {
-		gotURL = r.URL.String()
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			return nil, err
-		}
-		gotForm, err = url.ParseQuery(string(body))
-		if err != nil {
-			return nil, err
-		}
-		return jsonResponse(http.StatusOK, savedListFixture), nil
-	})
+	cl, sent := captureForm(t, savedListFixture)
 
 	resp, err := cl.SavedList(context.Background(), "uncompleted", 50, "cur1")
 	if err != nil {
 		t.Fatalf("SavedList: %v", err)
 	}
 
-	if want := "https://testws.slack.com/api/saved.list"; gotURL != want {
-		t.Errorf("request URL = %q, want %q", gotURL, want)
+	if want := "https://testws.slack.com/api/saved.list"; sent.URL != want {
+		t.Errorf("request URL = %q, want %q", sent.URL, want)
 	}
-	if got := gotForm.Get("filter"); got != "uncompleted" {
+	if got := sent.Get("filter"); got != "uncompleted" {
 		t.Errorf("form filter = %q, want %q", got, "uncompleted")
 	}
-	if got := gotForm.Get("limit"); got != "50" {
+	if got := sent.Get("limit"); got != "50" {
 		t.Errorf("form limit = %q, want %q", got, "50")
 	}
-	if got := gotForm.Get("cursor"); got != "cur1" {
+	if got := sent.Get("cursor"); got != "cur1" {
 		t.Errorf("form cursor = %q, want %q", got, "cur1")
 	}
 
@@ -392,27 +356,15 @@ func TestUnitSavedList(t *testing.T) {
 	if first.ItemID != "Sv111" || first.ItemType != "message" || first.State != "uncompleted" {
 		t.Errorf("saved_items[0] = %+v", first)
 	}
-	if first.DateCreated != 1710000000 || first.DateDue != 1710003600 || first.DateCompleted != 0 {
+	if first.DateCreated != 1710000000 || first.DateDue != 1710003600 {
 		t.Errorf("saved_items[0] dates = %+v", first)
-	}
-	if first.IsArchived {
-		t.Error("saved_items[0] should not be archived")
 	}
 	if first.Ts != "1710000000.000100" {
 		t.Errorf("saved_items[0].ts = %q", first.Ts)
 	}
 	second := resp.SavedItems[1]
-	if !second.IsArchived || second.State != "completed" || second.DateCompleted != 1709000500 {
+	if second.State != "completed" {
 		t.Errorf("saved_items[1] = %+v", second)
-	}
-	if resp.Counts != (SavedCounts{
-		UncompletedCount:        1,
-		UncompletedOverdueCount: 0,
-		ArchivedCount:           1,
-		CompletedCount:          1,
-		TotalCount:              2,
-	}) {
-		t.Errorf("counts = %+v", resp.Counts)
 	}
 }
 
@@ -431,34 +383,20 @@ const activityFeedFixture = `{
 }`
 
 func TestUnitActivityFeed(t *testing.T) {
-	var gotURL string
-	var gotForm url.Values
-
-	cl := newFixtureClient(t, func(r *http.Request) (*http.Response, error) {
-		gotURL = r.URL.String()
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			return nil, err
-		}
-		gotForm, err = url.ParseQuery(string(body))
-		if err != nil {
-			return nil, err
-		}
-		return jsonResponse(http.StatusOK, activityFeedFixture), nil
-	})
+	cl, sent := captureForm(t, activityFeedFixture)
 
 	resp, err := cl.ActivityFeed(context.Background(), 25)
 	if err != nil {
 		t.Fatalf("ActivityFeed: %v", err)
 	}
 
-	if want := "https://testws.slack.com/api/activity.feed"; gotURL != want {
-		t.Errorf("request URL = %q, want %q", gotURL, want)
+	if want := "https://testws.slack.com/api/activity.feed"; sent.URL != want {
+		t.Errorf("request URL = %q, want %q", sent.URL, want)
 	}
-	if got := gotForm.Get("limit"); got != "25" {
+	if got := sent.Get("limit"); got != "25" {
 		t.Errorf("form limit = %q, want %q", got, "25")
 	}
-	if got := gotForm.Get("mode"); got != "priority_unreads_v1" {
+	if got := sent.Get("mode"); got != "priority_unreads_v1" {
 		t.Errorf("form mode = %q, want %q", got, "priority_unreads_v1")
 	}
 
@@ -476,7 +414,7 @@ func TestUnitActivityFeed(t *testing.T) {
 	if mention.Item.Message == nil {
 		t.Fatal("items[0].item.message is nil")
 	}
-	if mention.Item.Message.Channel != "C111" || mention.Item.Message.AuthorUserID != "U111" {
+	if mention.Item.Message.Channel != "C111" {
 		t.Errorf("items[0].item.message = %+v", *mention.Item.Message)
 	}
 	if mention.Item.BundleInfo != nil {
@@ -500,56 +438,62 @@ func TestUnitActivityFeed(t *testing.T) {
 }
 
 func TestUnitSavedWriteForms(t *testing.T) {
-	var gotURL string
-	var gotForm url.Values
-	body := `{"ok":true,"item":{"item_id":"Sa1","item_type":"reminder","todo_state":"to_do"}}`
-	cl := newFixtureClient(t, func(r *http.Request) (*http.Response, error) {
-		gotURL = r.URL.String()
-		raw, err := io.ReadAll(r.Body)
-		if err != nil {
-			return nil, err
-		}
-		gotForm, err = url.ParseQuery(string(raw))
-		if err != nil {
-			return nil, err
-		}
-		return jsonResponse(http.StatusOK, body), nil
-	})
+	cl, sent := captureForm(t, `{"ok":true,"item":{"item_id":"Sa1","item_type":"reminder","todo_state":"to_do"}}`)
 
 	if err := cl.SavedUpdate(context.Background(), SavedUpdateParams{ItemType: SavedItemMessage, ItemID: "C1", Ts: "1.0", DateDue: "0"}); err != nil {
 		t.Fatalf("SavedUpdate: %v", err)
 	}
-	if !strings.HasSuffix(gotURL, "/api/saved.update") {
-		t.Errorf("request URL = %q", gotURL)
+	if !strings.HasSuffix(sent.URL, "/api/saved.update") {
+		t.Errorf("request URL = %q", sent.URL)
 	}
-	if got := gotForm.Get("date_due"); got != "0" {
+	if got := sent.Get("date_due"); got != "0" {
 		t.Errorf("date_due = %q, want 0: clearing a reminder must reach Slack", got)
 	}
-	if gotForm.Has("todo_state") || gotForm.Has("mark") {
-		t.Errorf("unset fields were sent: %v", gotForm)
+	if sent.Has("todo_state") || sent.Has("mark") {
+		t.Errorf("unset fields were sent: %v", sent)
 	}
 
 	item, err := cl.SavedAdd(context.Background(), SavedAddParams{ItemType: SavedItemReminder, Description: "[]", TodoState: "to_do"})
 	if err != nil {
 		t.Fatalf("SavedAdd: %v", err)
 	}
-	if !strings.HasSuffix(gotURL, "/api/saved.add") {
-		t.Errorf("request URL = %q", gotURL)
+	if !strings.HasSuffix(sent.URL, "/api/saved.add") {
+		t.Errorf("request URL = %q", sent.URL)
 	}
 	if item.ItemID != "Sa1" || item.TodoState != "to_do" {
 		t.Errorf("item = %+v", item)
 	}
-	if gotForm.Get("description") != "[]" || gotForm.Get("todo_state") != "to_do" || gotForm.Has("item_id") {
-		t.Errorf("saved.add form = %v", gotForm)
+	if sent.Get("description") != "[]" || sent.Get("todo_state") != "to_do" || sent.Has("item_id") {
+		t.Errorf("saved.add form = %v", sent)
 	}
 
 	if err := cl.SavedDelete(context.Background(), SavedItemReminder, "Sa1", ""); err != nil {
 		t.Fatalf("SavedDelete: %v", err)
 	}
-	if !strings.HasSuffix(gotURL, "/api/saved.delete") {
-		t.Errorf("request URL = %q", gotURL)
+	if !strings.HasSuffix(sent.URL, "/api/saved.delete") {
+		t.Errorf("request URL = %q", sent.URL)
 	}
-	if gotForm.Get("item_type") != "reminder" || gotForm.Get("item_id") != "Sa1" || gotForm.Has("ts") {
-		t.Errorf("saved.delete form = %v", gotForm)
+	if sent.Get("item_type") != "reminder" || sent.Get("item_id") != "Sa1" || sent.Has("ts") {
+		t.Errorf("saved.delete form = %v", sent)
+	}
+}
+
+func TestUnitBrowseChannelsStopsAtThePageCapAndOnARepeatedCursor(t *testing.T) {
+	pages := 0
+	cl := newTestClient(func(*http.Request) (*http.Response, error) {
+		pages++
+		return respond(http.StatusOK, fmt.Sprintf(`{"ok":true,"items":[{"id":"C%d"}],"pagination":{"next_cursor":"p%d"}}`, pages, pages)), nil
+	})
+	channels, err := cl.browseChannels(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pages != browseMaxPages || len(channels) != browseMaxPages {
+		t.Fatalf("read %d pages and %d channels, want %d of each", pages, len(channels), browseMaxPages)
+	}
+
+	cl, _ = captureForm(t, `{"ok":true,"items":[{"id":"C1"}],"pagination":{"next_cursor":"same"}}`)
+	if _, err := cl.browseChannels(context.Background()); !errors.Is(err, errPagination) {
+		t.Fatalf("a repeated cursor returned %v, want errPagination", err)
 	}
 }

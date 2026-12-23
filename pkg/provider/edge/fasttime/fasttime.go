@@ -24,11 +24,6 @@ func (t *Time) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (t Time) MarshalJSON() ([]byte, error) {
-	ts := time.Time(t).UnixMicro()
-	return []byte(`"` + Int2TS(ts) + `"`), nil
-}
-
 // SlackString returns the time as a slack timestamp (i.e. "1234567890.123456"),
 // or "" for the zero time, which Slack sends for a conversation never read.
 func (t Time) SlackString() string {

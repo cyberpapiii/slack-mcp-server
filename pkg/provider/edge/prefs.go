@@ -23,7 +23,6 @@ type channelNotifSettings struct {
 	Muted *bool `json:"muted,omitempty"`
 }
 
-// GetMutedChannels returns muted channel IDs from users.prefs.get.
 func (cl *Client) GetMutedChannels(ctx context.Context) (map[string]bool, error) {
 	form := userPrefsGetForm{
 		WebClientFields: webclientReason("prefs"),

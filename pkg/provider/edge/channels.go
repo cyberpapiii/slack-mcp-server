@@ -3,7 +3,6 @@ package edge
 import (
 	"encoding/json"
 
-	"github.com/korotovsky/slack-mcp-server/pkg/provider/edge/fasttime"
 	"github.com/slack-go/slack"
 )
 
@@ -19,11 +18,10 @@ type Channel struct {
 	MemberCount int `json:"member_count,omitempty"`
 }
 
+// slackChannel fills in what the endpoints leave out: the member count, and a
+// DM's peer as both its user and its members.
 func (c Channel) slackChannel() slack.Channel {
 	ch := c.Channel
-	if ts, err := fasttime.TS2int(ch.LastRead); err == nil {
-		ch.LastRead = fasttime.Int2TS(ts)
-	}
 	if c.MemberCount != 0 {
 		ch.NumMembers = c.MemberCount
 	}
@@ -40,9 +38,6 @@ func (c Channel) slackChannel() slack.Channel {
 	}
 	if ch.NumMembers == 0 {
 		ch.NumMembers = len(ch.Members)
-	}
-	if !ch.IsChannel && !ch.IsPrivate && !ch.IsIM && !ch.IsMpIM {
-		ch.IsChannel = true
 	}
 	return ch
 }

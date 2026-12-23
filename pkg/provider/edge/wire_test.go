@@ -19,10 +19,10 @@ type wireCall struct {
 func captureWire(t *testing.T) []wireCall {
 	t.Helper()
 	var calls []wireCall
-	cl := newFixtureClient(t, func(r *http.Request) (*http.Response, error) {
+	cl := newTestClient(func(r *http.Request) (*http.Response, error) {
 		raw, _ := io.ReadAll(r.Body)
 		calls = append(calls, wireCall{r.URL.Path, r.Header.Get("Content-Type"), string(raw)})
-		return jsonResponse(http.StatusOK, `{"ok":true}`), nil
+		return respond(http.StatusOK, `{"ok":true}`), nil
 	})
 	ctx := context.Background()
 	_, _ = cl.ClientUserBoot(ctx)
@@ -37,7 +37,7 @@ func captureWire(t *testing.T) []wireCall {
 	_, _ = cl.DraftCreate(ctx, "C1", "", "hello")
 	_, _ = cl.DraftUpdate(ctx, "Dr1", "1.2", "C1", "", "hello")
 	_ = cl.DraftDelete(ctx, "Dr1", "1.2")
-	_, _ = cl.searchChannels(ctx, "gen")
+	_, _ = cl.browseChannels(ctx)
 	_, _ = cl.SavedList(ctx, "saved", 10, "")
 	_ = cl.SavedUpdate(ctx, SavedUpdateParams{ItemType: "message", ItemID: "C1", Ts: "1.2", Mark: "completed"})
 	_, _ = cl.SavedAdd(ctx, SavedAddParams{ItemType: "message", ItemID: "C1", Ts: "1.2"})

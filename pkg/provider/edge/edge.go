@@ -107,9 +107,3 @@ func webclientReason(reason string) WebClientFields {
 		XAppName: "client",
 	}
 }
-
-// Slack does not seek search.modules.channels past page 100: a request for a
-// later page returns page 1.
-type pagination struct {
-	NextCursor string `json:"next_cursor,omitempty"`
-}
