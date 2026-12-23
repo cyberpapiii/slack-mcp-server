@@ -16,9 +16,9 @@ type searchFake struct {
 	searched []slack.SearchParameters
 }
 
-func (f *searchFake) SearchContext(_ context.Context, _ string, params slack.SearchParameters) (*slack.SearchMessages, *slack.SearchFiles, error) {
+func (f *searchFake) SearchContext(_ context.Context, _ string, params slack.SearchParameters) (*slack.SearchMessages, error) {
 	f.searched = append(f.searched, params)
-	return &slack.SearchMessages{}, nil, nil
+	return &slack.SearchMessages{}, nil
 }
 
 func search(f *searchFake, args map[string]any) error {

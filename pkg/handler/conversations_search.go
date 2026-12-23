@@ -17,7 +17,7 @@ import (
 type SearchAPI interface {
 	Directory() *provider.Directory
 	PatchUser(ctx context.Context, userID string) (*slack.User, error)
-	SearchContext(ctx context.Context, query string, params slack.SearchParameters) (*slack.SearchMessages, *slack.SearchFiles, error)
+	SearchContext(ctx context.Context, query string, params slack.SearchParameters) (*slack.SearchMessages, error)
 }
 
 type SearchHandler struct {
@@ -71,7 +71,7 @@ func (h *SearchHandler) ConversationsSearchHandler(ctx context.Context, request 
 		Page:          params.page,
 	}
 
-	messagesRes, _, err := h.api.SearchContext(ctx, params.query, searchParams)
+	messagesRes, err := h.api.SearchContext(ctx, params.query, searchParams)
 	if err != nil {
 		h.logger.Debug("Slack SearchContext failed", zap.Error(err))
 		return nil, err

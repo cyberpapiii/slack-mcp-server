@@ -25,8 +25,6 @@ const (
 	browserStateDegraded
 )
 
-var browserDegradationNotifier = notifyBrowserDegradation
-
 // Reason is argv to a fixed script (never interpolated into AppleScript source).
 func osascriptNotificationArgs(reason string) []string {
 	const maxRunes = 200
@@ -76,19 +74,28 @@ func isBrowserSessionAuthError(err error) bool {
 	return false
 }
 
-// browserCall runs one browser-session (edge) request. It refuses when the
-// session is degraded and degrades the session when Slack reports dead auth.
-func browserCall[T any](c *MCPSlackClient, feature string, fn func() (T, error)) (T, error) {
+// browserCall runs one browser-session (edge) request on the live session. It
+// refuses when the session is degraded and degrades the session when Slack
+// reports dead auth.
+func browserCall[T any](c *MCPSlackClient, feature string, fn func(*edge.Client) (T, error)) (T, error) {
 	var zero T
 	if err := c.ensureBrowserFeature(feature); err != nil {
 		return zero, err
 	}
-	v, err := fn()
+	v, err := fn(c.edgeClient.Load())
 	if isBrowserSessionAuthError(err) {
 		c.degradeBrowserSession(err)
 		return zero, ErrBrowserSessionUnavailable
 	}
 	return v, err
+}
+
+// browserDo is browserCall for a request with no answer to return.
+func browserDo(c *MCPSlackClient, feature string, fn func(*edge.Client) error) error {
+	_, err := browserCall(c, feature, func(session *edge.Client) (struct{}, error) {
+		return struct{}{}, fn(session)
+	})
+	return err
 }
 
 func (c *MCPSlackClient) browserFeaturesAvailable() bool {
@@ -118,9 +125,9 @@ func (c *MCPSlackClient) fallsBackToOAuth(err error) bool {
 // preferBrowser answers a read Slack serves both ways: through the browser
 // session while it is preferred, else (or once that read finds the session
 // dead) through OAuth. A session that is not preferred always has OAuth.
-func preferBrowser[T any](c *MCPSlackClient, browserRead, oauthRead func() (T, error)) (T, error) {
+func preferBrowser[T any](c *MCPSlackClient, feature string, browserRead func(*edge.Client) (T, error), oauthRead func() (T, error)) (T, error) {
 	if c.prefersBrowser() {
-		v, err := browserRead()
+		v, err := browserCall(c, feature, browserRead)
 		if !c.fallsBackToOAuth(err) {
 			return v, err
 		}
@@ -136,11 +143,11 @@ func (c *MCPSlackClient) browserDegradedReason() string {
 }
 
 func (c *MCPSlackClient) initBrowserState() {
-	if !c.mode.BrowserSession() {
-		c.browserState.Store(int32(browserStateOAuthOnly))
-		return
+	state := browserStateOAuthOnly
+	if c.mode.BrowserSession() {
+		state = browserStateActive
 	}
-	c.browserState.Store(int32(browserStateActive))
+	c.browserState.Store(int32(state))
 }
 
 func (c *MCPSlackClient) degradeBrowserSession(reason error) {
@@ -154,11 +161,15 @@ func (c *MCPSlackClient) degradeBrowserSession(reason error) {
 	if reason != nil {
 		reasonText = reason.Error()
 	}
+	// The reason is stored before the state, so a caller that sees the session
+	// degraded also sees why. Only the caller that degraded it notifies.
 	c.browserReason.Store(reasonText)
-	c.browserState.Store(int32(browserStateDegraded))
+	if browserRuntimeState(c.browserState.Swap(int32(browserStateDegraded))) == browserStateDegraded {
+		return
+	}
 	c.logger.Warn("Browser-session Slack auth degraded", zap.String("reason", reasonText), zap.Bool("standard_oauth", c.mode.OAuth()))
-	if c.browserNotified.CompareAndSwap(false, true) {
-		browserDegradationNotifier(reasonText, c.logger)
+	if c.notifyDegraded != nil {
+		c.notifyDegraded(reasonText, c.logger)
 	}
 }
 
@@ -173,14 +184,17 @@ func (c *MCPSlackClient) ensureBrowserFeature(feature string) error {
 	return fmt.Errorf("%w: %s (%s)", ErrBrowserSessionUnavailable, reason, feature)
 }
 
-// attachBrowserSession adds browser-only Slack surfaces to an OAuth-primary
-// client. Standard Web API calls continue to use the OAuth client.
-func (c *MCPSlackClient) attachBrowserSession(browserAuth slackcreds.Value, browserIdentity *slack.AuthTestResponse, httpClient *http.Client) error {
-	if err := oauthcred.IdentityOf(&c.authResponse).Match(oauthcred.IdentityOf(browserIdentity)); err != nil {
+// attachBrowser adds the browser session to an OAuth client once auth.test
+// says it belongs to the same workspace user. Web API calls keep using OAuth.
+func (c *MCPSlackClient) attachBrowser(ctx context.Context, browserAuth slackcreds.Value) error {
+	httpClient, identity, err := c.authTest(ctx, browserAuth, c.logger)
+	if err != nil {
+		return err
+	}
+	if err := oauthcred.IdentityOf(&c.authResponse).Match(oauthcred.IdentityOf(identity)); err != nil {
 		return fmt.Errorf("browser provider %w", err)
 	}
-	browserEdge := edge.NewWithInfo(browserIdentity, browserAuth.SlackToken(), httpClient, c.logger, c.pacing)
-	c.useBrowserEdge(browserEdge)
+	c.useBrowserEdge(edge.NewWithInfo(identity, browserAuth.SlackToken(), httpClient, c.logger, c.pacing))
 	return nil
 }
 
@@ -190,7 +204,6 @@ func (c *MCPSlackClient) attachBrowserSession(browserAuth slackcreds.Value, brow
 func (c *MCPSlackClient) useBrowserEdge(browserEdge *edge.Client) {
 	c.edgeClient.Store(browserEdge)
 	c.browserReason.Store("")
-	c.browserNotified.Store(false)
 	c.browserState.Store(int32(browserStateActive))
 }
 
@@ -199,36 +212,32 @@ func (c *MCPSlackClient) useBrowserEdge(browserEdge *edge.Client) {
 // Slack clearing a transient failure), so a slow cadence is enough.
 const BrowserReprobeInterval = 5 * time.Minute
 
-// BrowserReprobeEvery is BrowserReprobeInterval as status text says it.
 func BrowserReprobeEvery() string {
 	return strconv.Itoa(int(BrowserReprobeInterval/time.Minute)) + " minutes"
 }
 
-// browserProbeFunc loads the browser credential again and checks it with
-// auth.test.
-type browserProbeFunc func(ctx context.Context) (slackcreds.Value, *slack.AuthTestResponse, *http.Client, error)
-
 // reprobeBrowser retries a degraded browser session once and reattaches it
 // when the credential works again for the same workspace user.
-func (c *MCPSlackClient) reprobeBrowser(ctx context.Context) error {
-	if c.browserProbe == nil || browserRuntimeState(c.browserState.Load()) != browserStateDegraded {
+func (c *MCPSlackClient) reprobeBrowser(ctx context.Context, source browserSource) error {
+	if browserRuntimeState(c.browserState.Load()) != browserStateDegraded {
 		return nil
 	}
-	browserAuth, identity, httpClient, err := c.browserProbe(ctx)
+	browserAuth, err := source.load(ctx)
 	if err != nil {
 		return err
 	}
-	if err := c.attachBrowserSession(browserAuth, identity, httpClient); err != nil {
+	if err := c.attachBrowser(ctx, browserAuth); err != nil {
 		return err
 	}
 	c.logger.Info("Browser-session Slack auth recovered")
 	return nil
 }
 
-// runBrowserReprobe retries a degraded browser session every interval until
-// ctx ends. A healthy session costs one state check per tick.
-func (c *MCPSlackClient) runBrowserReprobe(ctx context.Context, every time.Duration) {
-	ticker := time.NewTicker(every)
+// runBrowserReprobe retries a degraded browser session every
+// BrowserReprobeInterval until ctx ends, so it recovers without a restart. A
+// healthy session costs one state check per tick.
+func (c *MCPSlackClient) runBrowserReprobe(ctx context.Context, source browserSource) {
+	ticker := time.NewTicker(BrowserReprobeInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -237,7 +246,7 @@ func (c *MCPSlackClient) runBrowserReprobe(ctx context.Context, every time.Durat
 		case <-ticker.C:
 		}
 		probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		err := c.reprobeBrowser(probeCtx)
+		err := c.reprobeBrowser(probeCtx, source)
 		cancel()
 		if err != nil {
 			c.logger.Debug("Browser-session Slack auth still unavailable", zap.Error(err))
@@ -245,100 +254,30 @@ func (c *MCPSlackClient) runBrowserReprobe(ctx context.Context, every time.Durat
 	}
 }
 
-// startBrowserReprobe lets a browser session attached to OAuth recover from
-// degradation without a restart. It reloads the credential from the Keychain
-// when account is set, else reuses the xoxc/xoxd values from the environment.
-func (ap *ApiProvider) startBrowserReprobe(client *MCPSlackClient, account, xoxc, xoxd string) {
-	client.browserProbe = func(ctx context.Context) (slackcreds.Value, *slack.AuthTestResponse, *http.Client, error) {
-		token, cookie := xoxc, xoxd
-		if account != "" {
-			record, err := loadBrowserCredential(ctx, account)
-			if err != nil {
-				return slackcreds.Value{}, nil, nil, err
-			}
-			token, cookie = record.XOXC, record.XOXD
-		}
-		browserAuth, err := slackcreds.New(token, cookie)
-		if err != nil {
-			return slackcreds.Value{}, nil, nil, err
-		}
-		httpClient, identity, err := authTest(ctx, browserAuth, client.logger)
-		return browserAuth, identity, httpClient, err
-	}
-	go client.runBrowserReprobe(ap.ctx, BrowserReprobeInterval)
-}
-
-var loadBrowserCredential = func(ctx context.Context, account string) (BrowserTokenRecord, error) {
-	store, err := NewBrowserCredentialStore(account)
-	if err != nil {
-		return BrowserTokenRecord{}, err
-	}
-	return store.Load(ctx)
-}
-
-type browserStartupCredentials struct {
-	xoxc     string
-	xoxd     string
-	degraded error
-}
-
-func resolveBrowserStartupCredentials(ctx context.Context, account, oauthToken, xoxc, xoxd string) (browserStartupCredentials, error) {
-	if account == "" {
-		return browserStartupCredentials{xoxc: xoxc, xoxd: xoxd}, nil
-	}
-	record, err := loadBrowserCredential(ctx, account)
-	if err == nil {
-		return browserStartupCredentials{xoxc: record.XOXC, xoxd: record.XOXD}, nil
-	}
-	if oauthToken == "" {
-		return browserStartupCredentials{}, err
-	}
-	return browserStartupCredentials{degraded: err}, nil
-}
-
-// attachBrowser verifies the browser session belongs to the same workspace
-// user as the OAuth token, then attaches it. Any failure leaves the session
-// degraded rather than failing startup: OAuth tools still work.
-func (c *MCPSlackClient) attachBrowser(xoxcToken, xoxdToken string) {
-	browserAuth, err := slackcreds.New(xoxcToken, xoxdToken)
-	if err == nil {
-		var (
-			httpClient      *http.Client
-			browserIdentity *slack.AuthTestResponse
-		)
-		httpClient, browserIdentity, err = authTest(context.Background(), browserAuth, c.logger)
-		if err == nil {
-			err = c.attachBrowserSession(browserAuth, browserIdentity, httpClient)
-		}
-	}
-	if err != nil {
-		c.degradeBrowserSession(fmt.Errorf("attach browser session: %w", err))
-	}
-}
-
 func (c *MCPSlackClient) ClientUserBoot(ctx context.Context) (*edge.ClientUserBootResponse, error) {
-	return browserCall(c, "client.userBoot", func() (*edge.ClientUserBootResponse, error) { return c.edgeClient.Load().ClientUserBoot(ctx) })
-}
-
-func (c *MCPSlackClient) UsersSearch(ctx context.Context, query string, count int) ([]slack.User, error) {
-	return browserCall(c, "users/search", func() ([]slack.User, error) { return c.edgeClient.Load().UsersSearch(ctx, query, count) })
+	return browserCall(c, "client.userBoot", func(session *edge.Client) (*edge.ClientUserBootResponse, error) {
+		return session.ClientUserBoot(ctx)
+	})
 }
 
 func (c *MCPSlackClient) ClientCounts(ctx context.Context) (UnreadCounts, error) {
-	counts, err := browserCall(c, "client.counts", func() (edge.ClientCountsResponse, error) { return c.edgeClient.Load().ClientCounts(ctx) })
+	counts, err := browserCall(c, "client.counts", func(session *edge.Client) (edge.ClientCountsResponse, error) {
+		return session.ClientCounts(ctx)
+	})
 	return unreadCountsFromEdge(counts), err
 }
 
 func (c *MCPSlackClient) ActivityFeed(ctx context.Context, limit int) ([]ActivityEntry, error) {
-	feed, err := browserCall(c, "activity.feed", func() (edge.ActivityFeedResponse, error) { return c.edgeClient.Load().ActivityFeed(ctx, limit) })
+	feed, err := browserCall(c, "activity.feed", func(session *edge.Client) (edge.ActivityFeedResponse, error) {
+		return session.ActivityFeed(ctx, limit)
+	})
 	return activityFromEdge(feed), err
 }
 
 func (c *MCPSlackClient) ActivityMarkRead(ctx context.Context, itemType, feedTs, key string) error {
-	_, err := browserCall(c, "activity.markRead", func() (struct{}, error) {
-		return struct{}{}, c.edgeClient.Load().ActivityMarkRead(ctx, itemType, feedTs, key)
+	return browserDo(c, "activity.markRead", func(session *edge.Client) error {
+		return session.ActivityMarkRead(ctx, itemType, feedTs, key)
 	})
-	return err
 }
 
 // GetMutedChannels reads mute state, which only the browser session's
@@ -348,18 +287,18 @@ func (c *MCPSlackClient) GetMutedChannels(ctx context.Context) (map[string]bool,
 	if !c.prefersBrowser() {
 		return map[string]bool{}, nil
 	}
-	return browserCall(c, "users.prefs.get", func() (map[string]bool, error) { return c.edgeClient.Load().GetMutedChannels(ctx) })
+	return browserCall(c, "users.prefs.get", func(session *edge.Client) (map[string]bool, error) {
+		return session.GetMutedChannels(ctx)
+	})
 }
 
 func (c *MCPSlackClient) GetStarredChannelIDs(ctx context.Context, limit int) ([]string, error) {
-	return preferBrowser(c,
-		func() ([]string, error) { return c.bootStarredChannelIDs(ctx) },
+	return preferBrowser(c, "client.userBoot",
+		func(session *edge.Client) ([]string, error) { return bootStarredChannelIDs(ctx, session) },
 		func() ([]string, error) { return c.starredChannelIDs(ctx, limit) })
 }
 
 func (c *MCPSlackClient) starredChannelIDs(ctx context.Context, limit int) ([]string, error) {
-	// v0.29 of slack-go replaced the Count/Page pair with cursor pagination;
-	// an empty cursor is still the first page.
 	items, _, err := c.standardSlackClient().ListStarsContext(ctx, slack.StarsParameters{Limit: limit})
 	if err != nil {
 		return nil, err
@@ -376,8 +315,8 @@ func (c *MCPSlackClient) starredChannelIDs(ctx context.Context, limit int) ([]st
 	return channelIDs, nil
 }
 
-func (c *MCPSlackClient) bootStarredChannelIDs(ctx context.Context) ([]string, error) {
-	ub, err := c.ClientUserBoot(ctx)
+func bootStarredChannelIDs(ctx context.Context, session *edge.Client) ([]string, error) {
+	ub, err := session.ClientUserBoot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -391,18 +330,17 @@ func (c *MCPSlackClient) bootStarredChannelIDs(ctx context.Context) ([]string, e
 }
 
 func (c *MCPSlackClient) SavedList(ctx context.Context, filter string, limit int, cursor string) (SavedPage, error) {
-	page, err := browserCall(c, "saved.list", func() (edge.SavedListResponse, error) {
-		return c.edgeClient.Load().SavedList(ctx, filter, limit, cursor)
+	page, err := browserCall(c, "saved.list", func(session *edge.Client) (edge.SavedListResponse, error) {
+		return session.SavedList(ctx, filter, limit, cursor)
 	})
 	return savedPageFromEdge(page), err
 }
 
 func (c *MCPSlackClient) SavedUpdate(ctx context.Context, update SavedUpdate) error {
 	params := edge.SavedUpdateParams{ItemType: update.Type, ItemID: update.ID, Ts: update.Ts, Mark: update.Mark, TodoState: update.TodoState, DateDue: update.DateDue}
-	_, err := browserCall(c, "saved.update", func() (struct{}, error) {
-		return struct{}{}, c.edgeClient.Load().SavedUpdate(ctx, params)
+	return browserDo(c, "saved.update", func(session *edge.Client) error {
+		return session.SavedUpdate(ctx, params)
 	})
-	return err
 }
 
 func (c *MCPSlackClient) SavedAdd(ctx context.Context, add SavedAdd) (SavedItem, error) {
@@ -410,22 +348,22 @@ func (c *MCPSlackClient) SavedAdd(ctx context.Context, add SavedAdd) (SavedItem,
 	if err != nil {
 		return SavedItem{}, err
 	}
-	item, err := browserCall(c, "saved.add", func() (edge.SavedItem, error) {
-		return c.edgeClient.Load().SavedAdd(ctx, params)
+	item, err := browserCall(c, "saved.add", func(session *edge.Client) (edge.SavedItem, error) {
+		return session.SavedAdd(ctx, params)
 	})
 	return savedItemFromEdge(item), err
 }
 
 func (c *MCPSlackClient) SavedDelete(ctx context.Context, ref SavedRef) error {
-	_, err := browserCall(c, "saved.delete", func() (struct{}, error) {
-		return struct{}{}, c.edgeClient.Load().SavedDelete(ctx, ref.Type, ref.ID, ref.Ts)
+	return browserDo(c, "saved.delete", func(session *edge.Client) error {
+		return session.SavedDelete(ctx, ref.Type, ref.ID, ref.Ts)
 	})
-	return err
 }
 
 func (c *MCPSlackClient) SavedClearCompleted(ctx context.Context) error {
-	_, err := browserCall(c, "saved.clearCompleted", func() (struct{}, error) { return struct{}{}, c.edgeClient.Load().SavedClearCompleted(ctx) })
-	return err
+	return browserDo(c, "saved.clearCompleted", func(session *edge.Client) error {
+		return session.SavedClearCompleted(ctx)
+	})
 }
 
 func (ap *ApiProvider) prefersBrowser() bool {

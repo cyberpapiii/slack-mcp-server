@@ -19,33 +19,20 @@ type savedListForm struct {
 
 type SavedListResponse struct {
 	SavedItems       []SavedItem            `json:"saved_items"`
-	Counts           SavedCounts            `json:"counts"`
 	ResponseMetadata slack.ResponseMetadata `json:"response_metadata"`
 }
 
 type SavedItem struct {
-	ItemID           string `json:"item_id"`
-	ItemType         string `json:"item_type"`
-	DateCreated      int64  `json:"date_created"`
-	DateDue          int64  `json:"date_due"`
-	DateCompleted    int64  `json:"date_completed"`
-	DateUpdated      int64  `json:"date_updated"`
-	IsArchived       bool   `json:"is_archived"`
-	DateSnoozedUntil int64  `json:"date_snoozed_until"`
-	Ts               string `json:"ts"`
-	State            string `json:"state"`
+	ItemID      string `json:"item_id"`
+	ItemType    string `json:"item_type"`
+	DateCreated int64  `json:"date_created"`
+	DateDue     int64  `json:"date_due"`
+	Ts          string `json:"ts"`
+	State       string `json:"state"`
 	// TodoState says which list the item is on: to_do, saved or completed.
 	TodoState string `json:"todo_state"`
 	// Description is the rich-text body of a custom to-do (item type reminder).
 	Description json.RawMessage `json:"description,omitempty"`
-}
-
-type SavedCounts struct {
-	UncompletedCount        int `json:"uncompleted_count"`
-	UncompletedOverdueCount int `json:"uncompleted_overdue_count"`
-	ArchivedCount           int `json:"archived_count"`
-	CompletedCount          int `json:"completed_count"`
-	TotalCount              int `json:"total_count"`
 }
 
 func (cl *Client) SavedList(ctx context.Context, filter string, limit int, cursor string) (SavedListResponse, error) {

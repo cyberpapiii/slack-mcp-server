@@ -4,11 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,21 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// testListsClient sends every Lists call through httpClient with a test token.
-func testListsClient(httpClient *http.Client) *ListsClient {
-	client := &MCPSlackClient{httpClient: httpClient}
-	client.token.Store("xoxp-test")
-	return &ListsClient{web: &WebClient{client: client}}
-}
-
-// listsClientFor sends every Lists call to server instead of slack.com.
-func listsClientFor(server *httptest.Server) *ListsClient {
-	target, _ := url.Parse(server.URL)
-	return testListsClient(&http.Client{Transport: listsRoundTripFunc(func(request *http.Request) (*http.Response, error) {
-		request.URL.Scheme, request.URL.Host = target.Scheme, target.Host
-		return server.Client().Transport.RoundTrip(request)
-	})})
-}
+func (f *fakeSlack) lists() *ListsClient { return f.provider(ModeUserOAuth).Lists() }
 
 func TestUnitListsClientExactMethodsAndJSON(t *testing.T) {
 	tests := []struct {
@@ -97,36 +79,26 @@ func TestUnitListsClientExactMethodsAndJSON(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-				assert.Equal(t, http.MethodPost, request.Method)
-				assert.Equal(t, "/api/"+test.method, request.URL.Path)
-				assert.Equal(t, "Bearer xoxp-test", request.Header.Get("Authorization"))
-				raw, err := io.ReadAll(request.Body)
-				require.NoError(t, err)
-				assert.JSONEq(t, test.wantJSON, string(raw))
-				writer.Header().Set("Content-Type", "application/json")
-				_, _ = writer.Write([]byte(test.response))
-			}))
-			defer server.Close()
-			require.NoError(t, test.invoke(context.Background(), listsClientFor(server)))
+			fake := alwaysAnswer(test.response)
+			require.NoError(t, test.invoke(context.Background(), fake.lists()))
+			call := fake.only(t)
+			assert.Equal(t, "https://slack.com/api/"+test.method, call.URL)
+			assert.Equal(t, "Bearer xoxp-test", call.Header.Get("Authorization"))
+			assert.JSONEq(t, test.wantJSON, call.Body)
 		})
 	}
 }
 
 func TestUnitListsItemsPaginationAndFieldRoundTrip(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		raw, _ := io.ReadAll(request.Body)
-		assert.JSONEq(t, `{"list_id":"F1","limit":25,"cursor":"next","archived":false}`, string(raw))
-		_, _ = writer.Write([]byte(`{
-			"ok":true,
-			"items":[{"id":"Rec1","list_id":"F1","updated_timestamp":"123.456","fields":[{"column_id":"ColText","text":"Task","select":["doing"],"user":["U1"],"date":["2026-08-09"]}]}],
-			"response_metadata":{"next_cursor":"after"}
-		}`))
-	}))
-	defer server.Close()
+	fake := alwaysAnswer(`{
+		"ok":true,
+		"items":[{"id":"Rec1","list_id":"F1","updated_timestamp":"123.456","fields":[{"column_id":"ColText","text":"Task","select":["doing"],"user":["U1"],"date":["2026-08-09"]}]}],
+		"response_metadata":{"next_cursor":"after"}
+	}`)
 	archived := false
-	page, err := listsClientFor(server).ListItems(context.Background(), ListItemsRequest{ListID: "F1", Limit: 25, Cursor: "next", Archived: &archived})
+	page, err := fake.lists().ListItems(context.Background(), ListItemsRequest{ListID: "F1", Limit: 25, Cursor: "next", Archived: &archived})
 	require.NoError(t, err)
+	assert.JSONEq(t, `{"list_id":"F1","limit":25,"cursor":"next","archived":false}`, fake.only(t).Body)
 	assert.Equal(t, "after", page.NextCursor)
 	assert.Equal(t, "Task", page.Items[0].Fields[0].Text)
 }
@@ -146,13 +118,12 @@ func TestUnitListsClientKeepsSlackErrors(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-				writer.Header().Set("Retry-After", test.retryAfter)
-				writer.WriteHeader(test.status)
-				_, _ = writer.Write([]byte(test.response))
-			}))
-			defer server.Close()
-			_, err := listsClientFor(server).ListItems(context.Background(), ListItemsRequest{ListID: "F1"})
+			fake := newFakeSlack(func(slackCall) *http.Response {
+				response := respond(test.status, test.response)
+				response.Header.Set("Retry-After", test.retryAfter)
+				return response
+			})
+			_, err := fake.lists().ListItems(context.Background(), ListItemsRequest{ListID: "F1"})
 			if test.slackCode != "" {
 				var slackErr slack.SlackErrorResponse
 				require.ErrorAs(t, err, &slackErr)
@@ -167,7 +138,8 @@ func TestUnitListsClientKeepsSlackErrors(t *testing.T) {
 }
 
 func TestUnitListsRejectUnsupportedFieldTypeBeforeHTTP(t *testing.T) {
-	client := testListsClient(nil)
+	fake := alwaysAnswer(`{"ok":true}`)
+	client := fake.lists()
 	_, _, err := client.CreateList(context.Background(), CreateListRequest{
 		Name: "Bad", Schema: []ListColumn{{Key: "mystery", Name: "Mystery", Type: "quantum"}},
 	})
@@ -179,6 +151,7 @@ func TestUnitListsRejectUnsupportedFieldTypeBeforeHTTP(t *testing.T) {
 	_, err = client.CreateItem(context.Background(), CreateListItemRequest{ListID: "F1", InitialFields: []ListFieldValue{{}}})
 	assert.ErrorIs(t, err, ErrInvalidListInput)
 	assert.EqualError(t, err, "Slack List field column_id is required")
+	assert.Empty(t, fake.recorded())
 }
 
 func TestUnitListsOfficialFixtureCompatibility(t *testing.T) {
@@ -202,28 +175,28 @@ func TestUnitListsOfficialFixtureCompatibility(t *testing.T) {
 func TestUnitListsMutationResponseFailuresReportUnknownOutcome(t *testing.T) {
 	tests := []struct {
 		name   string
-		client *http.Client
+		fake   *fakeSlack
 		invoke func(*ListsClient) error
 	}{
 		{
 			name: "body read",
-			client: &http.Client{Transport: listsRoundTripFunc(func(*http.Request) (*http.Response, error) {
-				return &http.Response{StatusCode: http.StatusOK, Body: readErrorBody{}}, nil
-			})},
+			fake: newFakeSlack(func(slackCall) *http.Response {
+				return &http.Response{StatusCode: http.StatusOK, Body: readErrorBody{}}
+			}),
 			invoke: func(client *ListsClient) error {
 				return client.UpdateList(context.Background(), UpdateListRequest{ID: "F1", Name: "Renamed"})
 			},
 		},
 		{
-			name:   "envelope decode",
-			client: fixtureHTTPClient(`{"ok":true`),
+			name: "envelope decode",
+			fake: alwaysAnswer(`{"ok":true`),
 			invoke: func(client *ListsClient) error {
 				return client.UpdateList(context.Background(), UpdateListRequest{ID: "F1", Name: "Renamed"})
 			},
 		},
 		{
-			name:   "result decode",
-			client: fixtureHTTPClient(`{"ok":true,"item":{"fields":"invalid"}}`),
+			name: "result decode",
+			fake: alwaysAnswer(`{"ok":true,"item":{"fields":"invalid"}}`),
 			invoke: func(client *ListsClient) error {
 				_, err := client.CreateItem(context.Background(), CreateListItemRequest{ListID: "F1"})
 				return err
@@ -232,9 +205,7 @@ func TestUnitListsMutationResponseFailuresReportUnknownOutcome(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			client := testListsClient(test.client)
-			err := test.invoke(client)
-			assert.ErrorIs(t, err, ErrOutcomeUnknown)
+			assert.ErrorIs(t, test.invoke(test.fake.lists()), ErrOutcomeUnknown)
 		})
 	}
 }
@@ -243,17 +214,5 @@ type readErrorBody struct{}
 
 func (readErrorBody) Read([]byte) (int, error) { return 0, fmt.Errorf("fixture read failure") }
 func (readErrorBody) Close() error             { return nil }
-
-type listsRoundTripFunc func(*http.Request) (*http.Response, error)
-
-func (function listsRoundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return function(request)
-}
-
-func fixtureHTTPClient(body string) *http.Client {
-	return &http.Client{Transport: listsRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-	})}
-}
 
 func stringValues(values ...string) *[]string { return &values }

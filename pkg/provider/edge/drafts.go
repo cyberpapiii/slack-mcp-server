@@ -2,12 +2,11 @@ package edge
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/slack-go/slack"
 )
 
@@ -15,7 +14,6 @@ import (
 type DraftDestination struct {
 	ChannelID string `json:"channel_id"`
 	ThreadTS  string `json:"thread_ts,omitempty"`
-	Broadcast bool   `json:"broadcast,omitempty"`
 }
 
 type Draft struct {
@@ -23,9 +21,6 @@ type Draft struct {
 	Blocks        slack.Blocks       `json:"blocks,omitempty"`
 	Destinations  []DraftDestination `json:"destinations,omitempty"`
 	LastUpdatedTS string             `json:"last_updated_ts,omitempty"`
-	DateCreated   int64              `json:"date_created,omitempty"`
-	DateScheduled int64              `json:"date_scheduled,omitempty"`
-	FileIDs       []string           `json:"file_ids,omitempty"`
 }
 
 type draftsResponse struct {
@@ -150,7 +145,7 @@ func newDraftContent(channelID, threadTS, text string) (DraftContent, error) {
 	return DraftContent{
 		Blocks:       blocks,
 		Destinations: string(destinations),
-		ClientMsgID:  newDraftClientMessageID(),
+		ClientMsgID:  uuid.NewString(),
 		FileIDs:      "[]",
 	}, nil
 }
@@ -164,17 +159,7 @@ func RichTextJSON(text string) (string, error) {
 	return string(blocks), err
 }
 
-func newDraftClientMessageID() string {
-	var bytes [16]byte
-	if _, err := rand.Read(bytes[:]); err != nil {
-		return "slack-mcp-draft"
-	}
-	bytes[6] = (bytes[6] & 0x0f) | 0x40
-	bytes[8] = (bytes[8] & 0x3f) | 0x80
-	encoded := hex.EncodeToString(bytes[:])
-	return encoded[0:8] + "-" + encoded[8:12] + "-" + encoded[12:16] + "-" + encoded[16:20] + "-" + encoded[20:32]
-}
-
+// padDraftTimestamp gives a timestamp the seven fraction digits drafts use.
 func padDraftTimestamp(timestamp string) string {
 	parts := strings.SplitN(timestamp, ".", 2)
 	if len(parts) != 2 {

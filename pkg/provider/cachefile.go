@@ -4,12 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"github.com/google/uuid"
 	"os"
 	"path/filepath"
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
 
@@ -57,11 +57,8 @@ func cacheScope(team, user string, mode CredentialMode) string {
 	return fmt.Sprintf("%x", sum[:16])
 }
 
-func cachePath(cacheDir, teamID, filename string) string {
-	if teamID != "" {
-		return filepath.Join(cacheDir, teamID+"_"+filename)
-	}
-	return filepath.Join(cacheDir, filename)
+func cachePath(cacheDir, scope, filename string) string {
+	return filepath.Join(cacheDir, scope+"_"+filename)
 }
 
 // cacheConfig is the cache environment, read once by New. An empty path means

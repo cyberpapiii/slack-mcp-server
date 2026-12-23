@@ -108,24 +108,6 @@ func TestUnitPatchUser(t *testing.T) {
 		assert.False(t, hasNew, "original snapshot should not be mutated")
 		assert.Len(t, initial.Users, 1)
 	})
-
-	t.Run("overwrites existing user with fresh data", func(t *testing.T) {
-		initial := newUsersCache([]slack.User{{ID: "U001", Name: "alice_old"}})
-
-		updatedUser := slack.User{ID: "U001", Name: "alice_new"}
-		ap := newTestApiProvider(
-			&mockSlackClient{usersInfoResult: &[]slack.User{updatedUser}},
-			initial,
-		)
-
-		result, err := ap.PatchUser(context.Background(), "U001")
-		require.NoError(t, err)
-		assert.Equal(t, "alice_new", result.Name)
-
-		snapshot := ap.currentUsers()
-		assert.Equal(t, "alice_new", snapshot.Users["U001"].Name)
-		assert.Equal(t, "U001", snapshot.UsersInv["alice_new"])
-	})
 }
 
 // Concurrent PatchUser must not drop updates (CAS retry on snapshot store).

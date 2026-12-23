@@ -111,16 +111,18 @@ func (p *ChannelMutationProvider) currentMutableChannel(ctx context.Context, cha
 	if channel.IsGeneral {
 		return nil, ErrChannelMutationGeneral
 	}
-	if channel.IsShared || channel.IsExtShared || channel.IsOrgShared || channel.IsGlobalShared || channel.IsPendingExtShared {
+	if isShared(channel) {
 		return nil, ErrChannelMutationShared
 	}
 	return channel, nil
 }
 
+// isShared reports whether people outside this workspace can see the channel.
+func isShared(channel *slack.Channel) bool {
+	return channel.IsShared || channel.IsExtShared || channel.IsOrgShared || channel.IsGlobalShared || channel.IsPendingExtShared
+}
+
 func stateFromChannel(channel *slack.Channel) ChannelMutationState {
-	if channel == nil {
-		return ChannelMutationState{}
-	}
 	return ChannelMutationState{
 		ChannelID: channel.ID,
 		Name:      channel.Name,
@@ -128,7 +130,7 @@ func stateFromChannel(channel *slack.Channel) ChannelMutationState {
 		Purpose:   channel.Purpose.Value,
 		Archived:  channel.IsArchived,
 		General:   channel.IsGeneral,
-		Shared:    channel.IsShared || channel.IsExtShared || channel.IsOrgShared || channel.IsGlobalShared || channel.IsPendingExtShared,
+		Shared:    isShared(channel),
 	}
 }
 

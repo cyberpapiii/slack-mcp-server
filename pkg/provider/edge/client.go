@@ -20,12 +20,10 @@ type ClientCountsResponse struct {
 }
 
 type ChannelSnapshot struct {
-	ID             string        `json:"id"`
-	LastRead       fasttime.Time `json:"last_read"`
-	Latest         fasttime.Time `json:"latest"`
-	HistoryInvalid fasttime.Time `json:"history_invalid"`
-	MentionCount   int           `json:"mention_count"`
-	HasUnreads     bool          `json:"has_unreads"`
+	ID           string        `json:"id"`
+	LastRead     fasttime.Time `json:"last_read"`
+	MentionCount int           `json:"mention_count"`
+	HasUnreads   bool          `json:"has_unreads"`
 }
 
 func (cl *Client) ClientCounts(ctx context.Context) (ClientCountsResponse, error) {
@@ -77,7 +75,6 @@ type ActivityBundleInfo struct {
 		ThreadEntry struct {
 			ChannelID      string `json:"channel_id"`
 			ThreadTs       string `json:"thread_ts"`
-			LatestTs       string `json:"latest_ts"`
 			UnreadMsgCount int    `json:"unread_msg_count"`
 			MinUnreadTs    string `json:"min_unread_ts"`
 		} `json:"thread_entry"`
@@ -85,11 +82,9 @@ type ActivityBundleInfo struct {
 }
 
 type ActivityMessage struct {
-	Ts           string `json:"ts"`
-	Channel      string `json:"channel"`
-	ThreadTs     string `json:"thread_ts"`
-	AuthorUserID string `json:"author_user_id"`
-	IsBroadcast  bool   `json:"is_broadcast"`
+	Ts       string `json:"ts"`
+	Channel  string `json:"channel"`
+	ThreadTs string `json:"thread_ts"`
 }
 
 func (cl *Client) ActivityFeed(ctx context.Context, limit int) (ActivityFeedResponse, error) {

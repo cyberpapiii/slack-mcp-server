@@ -9,16 +9,7 @@ import (
 	"github.com/korotovsky/slack-mcp-server/pkg/telemetry"
 	"github.com/slack-go/slack"
 	"go.uber.org/zap"
-	"golang.org/x/time/rate"
 )
-
-// CallWithRetry calls fn, waiting on rl before each attempt, and retries up to
-// maxRetries times when fn returns a Slack rate limit, after the Retry-After
-// Slack sent. Any other error returns at once. A nil rl does not pace, for
-// calls that only want the retry. A non-nil logger records retries.
-func CallWithRetry[T any](ctx context.Context, rl *rate.Limiter, maxRetries int, logger *zap.Logger, fn func() (T, error)) (T, error) {
-	return retry(ctx, NewLane(rl), maxRetries, logger, fn)
-}
 
 func (l *Lane) wait(ctx context.Context) error {
 	for {

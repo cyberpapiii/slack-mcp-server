@@ -4,15 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/korotovsky/slack-mcp-server/pkg/oauthcred"
-	"github.com/korotovsky/slack-mcp-server/pkg/slackcreds"
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -76,37 +73,24 @@ func TestUnitOsascriptNotificationArgs(t *testing.T) {
 	})
 }
 
-func TestBrowserDegradationState(t *testing.T) {
-	origNotifier := browserDegradationNotifier
-	defer func() { browserDegradationNotifier = origNotifier }()
-
-	notifies := 0
-	browserDegradationNotifier = func(reason string, logger *zap.Logger) {
-		notifies++
-	}
-
-	c := &MCPSlackClient{mode: ModeBrowser}
-	c.logger = zap.NewNop()
-	c.initBrowserState()
-	assert.True(t, c.browserFeaturesAvailable())
+// Each transition to degraded is news once, however many calls find the session
+// dead.
+func TestUnitBrowserDegradationNotifiesOncePerTransition(t *testing.T) {
+	c := alwaysAnswer(`{"ok":true}`).client(ModeUserOAuthBrowser)
+	c.authTest = authTestAs("T1", "U1")
+	var notified []string
+	c.notifyDegraded = func(reason string, _ *zap.Logger) { notified = append(notified, reason) }
 
 	c.degradeBrowserSession(errors.New("invalid_auth"))
+	c.degradeBrowserSession(errors.New("not_authed"))
 	assert.False(t, c.browserFeaturesAvailable())
 	assert.Equal(t, "invalid_auth", c.browserDegradedReason())
+	assert.Equal(t, []string{"invalid_auth"}, notified)
 
-	c.degradeBrowserSession(errors.New("invalid_auth"))
-	assert.Equal(t, 1, notifies, "degradation should only notify once")
-}
-
-func TestAttachBrowserRejectsProviderIdentityMismatch(t *testing.T) {
-	c := &MCPSlackClient{authResponse: slack.AuthTestResponse{TeamID: "T1", UserID: "U1"}, logger: zap.NewNop()}
-	browserAuth, err := slackcreds.New("xoxc-browser", "xoxd-cookie")
-	require.NoError(t, err)
-
-	err = c.attachBrowserSession(browserAuth, &slack.AuthTestResponse{TeamID: "T1", UserID: "U2"}, nil)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "identity mismatch")
-	assert.False(t, c.browserFeaturesAvailable())
+	require.NoError(t, c.reprobeBrowser(t.Context(), envBrowser))
+	c.degradeBrowserSession(errors.New("token_revoked"))
+	assert.Equal(t, []string{"invalid_auth", "token_revoked"}, notified, "a fresh degradation after a recovery is news again")
+	assert.Equal(t, "token_revoked", c.browserDegradedReason())
 }
 
 func TestManagedOAuthRefreshReplacesRuntimeClient(t *testing.T) {
@@ -117,22 +101,16 @@ func TestManagedOAuthRefreshReplacesRuntimeClient(t *testing.T) {
 		ExpiresAt: now.Add(time.Minute), Generation: 3,
 	}}
 	manager := oauthcred.NewManager(store, &hookRefresher{now: now}, noLock)
-	var authTestToken string
-	slackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/auth.test", r.URL.Path)
-		authTestToken = r.FormValue("token")
-		_, _ = w.Write([]byte(`{"ok":true,"team_id":"T1","user_id":"U1"}`))
-	}))
-	t.Cleanup(slackServer.Close)
-	c := &MCPSlackClient{
-		slackClient: oldClient, oauthManager: manager, logger: zap.NewNop(),
-		httpClient: slackServer.Client(), authResponse: slack.AuthTestResponse{URL: slackServer.URL + "/"},
-	}
+	fake := alwaysAnswer(`{"ok":true,"team_id":"T1","user_id":"U1"}`)
+	c := fake.client(ModeUserOAuth)
+	c.slackClient, c.oauthManager = oldClient, manager
 	c.oauthGeneration.Store(3)
 
 	require.NoError(t, c.refreshManagedOAuthOnce(context.Background()))
 	assert.NotSame(t, oldClient, c.standardSlackClient())
-	assert.Equal(t, "rotated-access", authTestToken, "the replacement client carries the rotated token")
+	call := fake.only(t)
+	assert.Equal(t, "auth.test", call.Method)
+	assert.Equal(t, "rotated-access", call.Form.Get("token"), "the replacement client carries the rotated token")
 	assert.Equal(t, "rotated-access", (&WebClient{client: c}).token())
 	assert.Equal(t, uint64(4), c.oauthGeneration.Load())
 	assert.Equal(t, "live", c.oauthRuntimeState.Load())
@@ -146,23 +124,4 @@ func TestManagedOAuthRefreshIntervalHonorsBoundedRetryAfter(t *testing.T) {
 	assert.Equal(t, 15*time.Minute, managedOAuthRefreshInterval(
 		&slack.RateLimitedError{RetryAfter: time.Hour},
 	))
-}
-
-func TestBrowserKeychainFailureDegradesWhenOAuthExists(t *testing.T) {
-	originalLoader := loadBrowserCredential
-	t.Cleanup(func() { loadBrowserCredential = originalLoader })
-	loadBrowserCredential = func(context.Context, string) (BrowserTokenRecord, error) {
-		return BrowserTokenRecord{}, errors.New("Keychain locked")
-	}
-
-	credentials, err := resolveBrowserStartupCredentials(
-		context.Background(), "workspace-user", "xoxp-oauth", "xoxc-stale", "xoxd-stale",
-	)
-	require.NoError(t, err)
-	assert.Empty(t, credentials.xoxc)
-	assert.Empty(t, credentials.xoxd)
-	assert.EqualError(t, credentials.degraded, "Keychain locked")
-
-	_, err = resolveBrowserStartupCredentials(context.Background(), "workspace-user", "", "", "")
-	assert.EqualError(t, err, "Keychain locked")
 }

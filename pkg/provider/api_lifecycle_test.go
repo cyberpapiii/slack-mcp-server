@@ -9,6 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/korotovsky/slack-mcp-server/pkg/provider/edge"
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -134,19 +135,18 @@ func BenchmarkSearchUsersInCache(b *testing.B) {
 }
 
 func TestUnitManagedOAuthRefreshLoopStopsOnCancel(t *testing.T) {
-	c := &MCPSlackClient{logger: zap.NewNop()}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		c.runManagedOAuthRefresh(ctx)
-		close(done)
-	}()
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		require.FailNow(t, "runManagedOAuthRefresh did not return after cancel")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := &MCPSlackClient{logger: zap.NewNop()}
+		ctx, cancel := context.WithCancel(t.Context())
+		stopped := false
+		go func() {
+			c.runManagedOAuthRefresh(ctx)
+			stopped = true
+		}()
+		cancel()
+		synctest.Wait()
+		require.True(t, stopped)
+	})
 }
 
 func TestUnitBrowserCallWithoutBrowserSession(t *testing.T) {
@@ -155,7 +155,7 @@ func TestUnitBrowserCallWithoutBrowserSession(t *testing.T) {
 	require.False(t, c.browserFeaturesAvailable())
 
 	called := false
-	_, err := browserCall(c, "activity.feed", func() (int, error) {
+	_, err := browserCall(c, "activity.feed", func(*edge.Client) (int, error) {
 		called = true
 		return 1, nil
 	})

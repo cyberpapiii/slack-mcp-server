@@ -26,10 +26,6 @@ func (ap *ApiProvider) channelsCacheSpec() cacheSpec {
 	}, ap.fetchAndStoreChannels)
 }
 
-func (ap *ApiProvider) RefreshChannels(ctx context.Context) error {
-	return ap.channelsCacheSpec().load(ctx)
-}
-
 // ForceRefreshChannels bypasses cache; rate-limited by minRefreshInterval (ErrRefreshRateLimited).
 func (ap *ApiProvider) ForceRefreshChannels(ctx context.Context) error {
 	if ap.minRefreshInterval > 0 {
@@ -51,7 +47,7 @@ func (ap *ApiProvider) ForceRefreshChannels(ctx context.Context) error {
 }
 
 func (ap *ApiProvider) fetchAndStoreChannels(ctx context.Context) error {
-	channels, err := ap.getChannelsMultiType(ctx, AllChanTypes)
+	channels, err := ap.fetchChannels(ctx)
 
 	// Prefer the real fetch error over a misleading "zero channels" when page 1
 	// fails. The existing snapshot stays in service either way; the error still
@@ -83,10 +79,11 @@ func (ap *ApiProvider) fetchAndStoreChannels(ctx context.Context) error {
 	return nil
 }
 
-// Partial pages returned on error — callers must not treat that as a complete list.
-func (ap *ApiProvider) getChannelsMultiType(ctx context.Context, channelTypes []string) ([]Channel, error) {
+// fetchChannels lists every conversation. An error comes with the pages
+// already read, which are not a complete list.
+func (ap *ApiProvider) fetchChannels(ctx context.Context) ([]Channel, error) {
 	params := &slack.GetConversationsParameters{
-		Types:           channelTypes,
+		Types:           AllChanTypes,
 		Limit:           999,
 		ExcludeArchived: true,
 	}
@@ -95,16 +92,10 @@ func (ap *ApiProvider) getChannelsMultiType(ctx context.Context, channelTypes []
 
 	usersMap := ap.currentUsers().Users
 	for {
-		// The client paces conversations.list on Tier2 and retries a 429;
-		// faster budgets caused 429 truncations.
 		pageChannels, cursor, err := ap.api.GetConversationsContext(ctx, params)
-		ap.logger.Debug("Fetched channels",
-			zap.Strings("channelTypes", channelTypes),
-			zap.Int("count", len(pageChannels)),
-		)
+		ap.logger.Debug("Fetched channels", zap.Int("count", len(pageChannels)))
 		if err != nil {
 			ap.logger.Error("Failed to fetch channels, returning partial result",
-				zap.Strings("channelTypes", channelTypes),
 				zap.Int("collectedSoFar", len(chans)),
 				zap.Error(err))
 			return chans, err

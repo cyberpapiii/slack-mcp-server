@@ -137,7 +137,6 @@ func TestTypeErrorCodes(t *testing.T) {
 		{"5xx on a write", slack.StatusCodeError{Code: 502, Status: "502 Bad Gateway"}, true, "outcome_unknown", false},
 		{"5xx on a read", slack.StatusCodeError{Code: 502, Status: "502 Bad Gateway"}, false, "slack_error", true},
 		{"unknown write outcome", fmt.Errorf("decode: %w", provider.ErrOutcomeUnknown), true, "outcome_unknown", false},
-		{"user OAuth", provider.ErrUserOAuthRequired, false, "user_oauth_required", false},
 		{"general channel", provider.ErrChannelMutationGeneral, true, "permission_denied", false},
 		{"shared channel", provider.ErrChannelMutationShared, true, "permission_denied", false},
 		{"archive conflict", provider.ErrChannelArchiveConflict, true, "conflict", false},

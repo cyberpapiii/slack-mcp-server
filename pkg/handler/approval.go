@@ -13,7 +13,7 @@ import (
 // approval tokens are bound to a team and user.
 func requireUserActor(identity provider.ProviderIdentity) (provider.ProviderIdentity, error) {
 	if !identity.IsUser() || identity.TeamID == "" || identity.UserID == "" {
-		return provider.ProviderIdentity{}, &ToolError{Code: codeUserOAuthRequired, Message: provider.ErrUserOAuthRequired.Error()}
+		return provider.ProviderIdentity{}, &ToolError{Code: codeUserOAuthRequired, Message: "this personal Slack action requires user OAuth"}
 	}
 	return identity, nil
 }

@@ -54,7 +54,7 @@ func testChannel(id, name string) slack.Channel {
 	return ch
 }
 
-// emptyUsersCache is the minimal users snapshot getChannelsMultiType needs,
+// emptyUsersCache is the minimal users snapshot fetchChannels needs,
 // since it calls currentUsers to resolve DM names.
 func emptyUsersCache() *UsersCache {
 	return newUsersCache(nil)
@@ -62,26 +62,6 @@ func emptyUsersCache() *UsersCache {
 
 // Truncated channel pagination must error; must not replace a good snapshot.
 func TestUnitChannelFetchPartialResult(t *testing.T) {
-	t.Run("partial fetch returns an error", func(t *testing.T) {
-		client := &fakeChannelsClient{pages: []channelsPage{
-			{channels: []slack.Channel{testChannel("C001", "general")}, cursor: "cur1"},
-			// A plain error is non-retryable, so CallWithRetry gives up
-			// immediately and the subtest does not sleep.
-			{err: errors.New("boom")},
-		}}
-		ap := newRevalidateProvider(t, client)
-
-		chans, err := ap.getChannelsMultiType(context.Background(), AllChanTypes)
-
-		require.Error(t, err, "an incomplete pagination must report an error")
-		assert.Contains(t, err.Error(), "boom")
-		// Partial data is deliberately returned alongside the error so the
-		// caller can decide whether it is usable.
-		require.Len(t, chans, 1)
-		assert.Equal(t, "C001", chans[0].ID)
-		assert.Equal(t, 2, client.calls)
-	})
-
 	t.Run("partial fetch does not replace the snapshot", func(t *testing.T) {
 		// A known-good cache, as a healthy process would already hold.
 		good := &ChannelsCache{

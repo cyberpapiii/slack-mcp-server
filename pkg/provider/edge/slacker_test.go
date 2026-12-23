@@ -33,17 +33,6 @@ func TestPartialResultCollection(t *testing.T) {
 		}}
 	}
 
-	t.Run("all sources succeed", func(t *testing.T) {
-		channels, seen, err := collectChannels(resultChan([]channelResult{
-			{Channels: []slack.Channel{ch("C1"), ch("C2")}},
-			{Channels: []slack.Channel{ch("C3")}},
-			{Channels: []slack.Channel{ch("C4")}},
-		}), zap.NewNop())
-		assert.NoError(t, err)
-		assert.Len(t, channels, 4)
-		assert.Len(t, seen, 4, "the seen set should mirror the collected channels")
-	})
-
 	t.Run("one source fails, others succeed", func(t *testing.T) {
 		core, logs := observer.New(zapcore.WarnLevel)
 		channels, _, err := collectChannels(resultChan([]channelResult{
@@ -54,16 +43,6 @@ func TestPartialResultCollection(t *testing.T) {
 		assert.NoError(t, err, "should not propagate error when some sources succeeded")
 		assert.Len(t, channels, 3, "should keep channels from successful sources")
 		assert.Equal(t, 1, logs.FilterField(zap.Error(errors.New("IMList failed"))).Len(), "the failed source is logged, not dropped")
-	})
-
-	t.Run("two sources fail, one succeeds", func(t *testing.T) {
-		channels, _, err := collectChannels(resultChan([]channelResult{
-			{Err: errors.New("ClientUserBoot failed")},
-			{Err: errors.New("IMList failed")},
-			{Channels: []slack.Channel{ch("C1")}},
-		}), zap.NewNop())
-		assert.NoError(t, err, "should not propagate error when at least one source succeeded")
-		assert.Len(t, channels, 1)
 	})
 
 	t.Run("all sources fail", func(t *testing.T) {

@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -10,43 +9,42 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newTestBrowserStore(t *testing.T) (*BrowserCredentialStore, *keychaintest.Fake) {
-	t.Helper()
-	store, err := NewBrowserCredentialStore("workspace-user")
-	require.NoError(t, err)
-	keychain := keychaintest.New()
-	store.keychain = keychain
-	return store, keychain
+const browserAccount = "workspace-user"
+
+func putBrowserItem(store *keychaintest.Fake, item string) {
+	store.Items[keychaintest.Key(browserKeychainService, browserAccount)] = []byte(item)
 }
 
-func TestUnitBrowserKeychainStoreLoadsExistingItemFormat(t *testing.T) {
-	store, keychain := newTestBrowserStore(t)
-	keychain.Items[keychaintest.Key(browserKeychainService, "workspace-user")] =
-		[]byte(`{"version":1,"xoxc":"sentinel-xoxc","xoxd":"sentinel-xoxd","team_id":"T1","user_id":"U1"}`)
+func TestUnitBrowserSourceLoadsTheKeychainItem(t *testing.T) {
+	store := keychaintest.New()
+	// Items written by earlier versions carry the identity too.
+	putBrowserItem(store, `{"version":1,"xoxc":"sentinel-xoxc","xoxd":"sentinel-xoxd","team_id":"T1","user_id":"U1"}`)
+	source := browserSource{account: browserAccount, xoxc: "stale", xoxd: "stale", keychain: store}
 
-	loaded, err := store.Load(context.Background())
+	loaded, err := source.load(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, BrowserTokenRecord{Version: 1, XOXC: "sentinel-xoxc", XOXD: "sentinel-xoxd"}, loaded)
+	assert.Equal(t, "sentinel-xoxc", loaded.SlackToken(), "the Keychain item wins over the environment")
 }
 
-func TestUnitBrowserKeychainStoreLoadErrors(t *testing.T) {
-	store, keychain := newTestBrowserStore(t)
+func TestUnitBrowserSourceUsesTheEnvironmentWithoutAnAccount(t *testing.T) {
+	loaded, err := browserSource{xoxc: "xoxc-env", xoxd: "xoxd-env"}.load(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "xoxc-env", loaded.SlackToken())
+}
 
-	_, err := store.Load(context.Background())
+func TestUnitBrowserSourceLoadErrors(t *testing.T) {
+	store := keychaintest.New()
+	source := browserSource{account: browserAccount, xoxc: "stale", xoxd: "stale", keychain: store}
+
+	_, err := source.load(t.Context())
 	assert.EqualError(t, err, "browser credential not found in macOS Keychain")
 
-	keychain.Items[keychaintest.Key(browserKeychainService, "workspace-user")] = []byte(`{"version":1,"xoxc":""}`)
-	_, err = store.Load(context.Background())
+	putBrowserItem(store, `{"version":1,"xoxc":""}`)
+	_, err = source.load(t.Context())
 	assert.EqualError(t, err, "browser credential in macOS Keychain is corrupt")
-}
 
-func TestUnitBrowserKeychainStoreReportsADeniedRead(t *testing.T) {
-	store, keychain := newTestBrowserStore(t)
-	keychain.ReadErr = errors.New("sentinel-secret")
-
-	_, err := store.Load(context.Background())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "access denied")
-	assert.NotContains(t, err.Error(), "not found")
-	assert.NotContains(t, err.Error(), "sentinel-secret")
+	store.ReadErr = errors.New("sentinel-secret")
+	_, err = source.load(t.Context())
+	assert.EqualError(t, err, "browser credential lookup in macOS Keychain failed: access denied or Keychain unavailable",
+		"the Keychain's own error may carry item data")
 }
